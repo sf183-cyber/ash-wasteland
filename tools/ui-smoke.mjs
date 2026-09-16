@@ -23,7 +23,7 @@ const viteCfg = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
 const baseMatch = viteCfg.match(/base:\s*'([^']*)'/);
 const BASE = baseMatch ? baseMatch[1] : '/';
 const URL = `http://localhost:${PORT}${BASE}`;
-// 注意：CombatScene 用的类名是 sts-end-turn-btn（components/EndTurnButton.tsx 是未被引用的死组件）
+// 注意：结束回合按钮的类名是 sts-end-turn-btn（由 CombatScene 直接渲染）
 const END_TURN = '.sts-end-turn-btn, [aria-label="结束回合"]';
 
 const findings = [];

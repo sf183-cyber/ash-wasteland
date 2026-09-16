@@ -132,7 +132,9 @@ export const RELICS: RelicDef[] = [
     id: 'hovering_kite',
     name: '悬浮风筝',
     rarity: 'boss',
-    trigger: 'passive',
+    // 触发时机必须是 on_discard：handler 声明的是 timing: 'on_discard'，
+    // 派发层按 handler.timing === 数据 trigger 过滤，写 passive 会导致永不触发
+    trigger: 'on_discard',
     character: 'silent',
     description: '每回合第一次弃牌时，获得 1 点能量。',
     flavor: '风筝在战斗中环绕你飘浮，被一种神秘的力量推动。',

@@ -1407,7 +1407,21 @@ export function isRelicImplemented(relic: RelicDef): boolean {
   const custom = relic.effect.custom;
   if (custom) {
     const handler = RELIC_CUSTOM.get(custom);
-    if (handler) return true;
+    // 必须校验时机：handler.timing 与数据 trigger 对不上时，派发层会把 handler 过滤掉，
+    // 数据里却看得见效果 → 假阳性（曾出现「数据写 passive、handler 写 on_discard」。
+    // 两个别名是派发层真实存在的对应关系：
+    //   · at_battle_start 与 combat_start 共用 applyCombatStartRelics，handler 统一写 combat_start
+    //   · manual_use = 「拾取时」效果，由 applyRelicOnAcquire 派发，handler 统一写 on_acquire
+    // 另外 onCombatInit / afterFirstDraw 由各自的专用入口派发，不受 trigger 限制。
+    const timingAlias: Record<string, string> = {
+      at_battle_start: 'combat_start',
+      manual_use: 'on_acquire',
+    };
+    const expected = timingAlias[trigger] ?? trigger;
+    if (handler
+      && (handler.timing === expected || handler.onCombatInit || handler.afterFirstDraw)) {
+      return true;
+    }
   }
 
   const consumed = COMBAT_FIELD_RULES[trigger] ?? [];

@@ -377,9 +377,9 @@ export function sweepDeadEnemies(state: CombatState, log?: { text: string; type?
     .map(e => (e.currentHp <= 0 ? { ...e, isDead: true } : e))
     .filter(e => !e.isDead);
 
-  if (log && log.length > 0) {
-    newState.combatLog = [...newState.combatLog, ...log].slice(-50);
-  }
+  // 注意：这里只往传入的 log 里推，**不**自行并入 combatLog。
+  // 三个调用方（cards.ts::playCard、state.ts::prepareEnemyTurn、potion.ts）都会在末尾
+  // 统一合并一次；本函数再合并一次会让每条战斗日志被记录两遍。
   return newState;
 }
 

@@ -405,14 +405,19 @@ export function playCard(
     } else if (target) {
       // 单体敌人
       for (let h = 0; h < hits; h++) {
+        // 每段都从数组里取「当前」的敌人。
+        // 直接复用打牌前的 target 快照，会在第 2 段把第 1 段扣掉的血写回去
+        // （= 多段伤害只生效一段：双重打击 5×2 实测只掉 5 血）。
+        const cur = newState.enemies.find(e => e.uid === target.uid);
+        if (!cur || cur.isDead || cur.currentHp <= 0) break;
         let baseDmg = effects.damage!;
         if (card.type === 'attack') baseDmg = Math.floor(baseDmg * stanceMult) * dmgMult + dmgBonus;
-        const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, target, {
+        const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, cur, {
           strengthMultiplier: effects.strengthMultiplier,
         });
-        const result = dealDamageToEnemy({ ...target }, dmg);
-        newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
-        log.push({ text: `${card.name} 对 ${target.def.name} 造成 ${result.dealt} 点伤害`, type: 'damage' });
+        const result = dealDamageToEnemy({ ...cur }, dmg);
+        newState.enemies = newState.enemies.map(e => e.uid === cur.uid ? result.enemy : e);
+        log.push({ text: `${card.name} 对 ${cur.def.name} 造成 ${result.dealt} 点伤害`, type: 'damage' });
         if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
       }
     }
@@ -483,17 +488,20 @@ export function playCard(
 
   // 6. 给敌人施加 debuff
   if (effects.vulnerable || effects.weak || effects.frail || effects.poison) {
-    let targets = card.target === 'all_enemies'
-      ? newState.enemies.filter(e => !e.isDead)
-      : target ? [target] : [];
+    // 只记 uid，施加时再从数组里取当前敌人。
+    // 用打牌前的 target 快照会把「刚刚造成的伤害」覆盖回去
+    // （= 痛击/上勾拳/毒刺 这类「伤害 + debuff」的卡实测 0 伤害）。
+    let targetUids: string[] = card.target === 'all_enemies'
+      ? newState.enemies.filter(e => !e.isDead).map(e => e.uid)
+      : target ? [target.uid] : [];
     // random_enemy（如弹跳药瓶）：按 randomHits 次数随机挑敌人，同一敌人可被重复命中
     if (card.target === 'random_enemy') {
       const hitTimes = effects.randomHits || effects.hits || 1;
-      targets = [];
+      targetUids = [];
       for (let i = 0; i < hitTimes; i++) {
         const alive = newState.enemies.filter(e => !e.isDead && e.currentHp > 0);
         if (alive.length === 0) break;
-        targets.push(alive[Math.floor(rng.next() * alive.length)]);
+        targetUids.push(alive[Math.floor(rng.next() * alive.length)].uid);
       }
     }
     const landedOn: EnemyInstance[] = [];
@@ -502,7 +510,9 @@ export function playCard(
     const debuffEffects = poisonBonus > 0 && effects.poison
       ? { ...effects, poison: effects.poison + poisonBonus }
       : effects;
-    for (const t of targets) {
+    for (const uid of targetUids) {
+      const t = newState.enemies.find(e => e.uid === uid);
+      if (!t || t.isDead) continue;
       const updated = applyEnemyDebuff({ ...t }, debuffEffects, log);
       // 工件抵消时 buff 不会变化，据此判断"是否真的挂上了负面效果"
       const landed = updated.buffs.some(u => {
@@ -510,7 +520,7 @@ export function playCard(
         return !old || u.amount > old.amount;
       });
       if (landed) landedOn.push(updated);
-      newState.enemies = newState.enemies.map(e => e.uid === t.uid ? updated : e);
+      newState.enemies = newState.enemies.map(e => e.uid === uid ? updated : e);
     }
     // 施虐本性：每当你对敌人施加负面效果，该敌人受到伤害
     const sadistic = getBuff(newState.playerBuffs, 'sadistic_nature');

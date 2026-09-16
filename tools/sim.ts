@@ -16,12 +16,13 @@ import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct } from '../src/data/enemies';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
-import { generateMap, getAvailableNodes } from '../src/engine/mapgen';
-import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction } from '../src/engine/combat/index';
+import { generateMap, getAvailableNodes, canVisitNode } from '../src/engine/mapgen';
+import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
 import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer } from '../src/engine/combat/damage';
 import { pickNextMove, setIntentFromNextMove } from '../src/engine/combat/enemies';
 import {
   applyRelicOnAcquire, computeRelicFlags, getUnimplementedRelics,
+  hasRelic, getRelicCounter,
 } from '../src/engine/relics';
 import { useGame } from '../src/store';
 
@@ -1165,6 +1166,676 @@ async function checkRunPersistence(): Promise<void> {
   S.getState().discardSavedRun();
 }
 
+
+// ============================================================
+// 9.1 卡牌数值核对：声明值必须等于实测值
+// ============================================================
+// 口径：只核对**没有 custom 字段**的卡（这类卡的效果完全由声明式字段表达，
+// 期望值与实测值应当严格相等）。带 custom 的卡效果由代码计算（如肉体冲撞按格挡、
+// 重刃按力量），不适用「声明值 == 实测值」，由「全卡牌可打出」那节保证它们有效果。
+const NUMERIC_CARD_FIELDS = [
+  'damage', 'block', 'heal', 'selfDamage', 'maxHpGain', 'energyGain',
+  'vulnerable', 'weak', 'frail', 'poison', 'strength', 'dexterity', 'focus',
+] as const;
+
+function checkCardNumbers() {
+  const area = '卡牌数值';
+  const rng = new RNG(20260916);
+  const mismatches: string[] = [];
+  let verified = 0;
+
+  for (const def of ALL_CARDS) {
+    if (def.rarity === 'special') continue;   // 状态/诅咒不可打出
+    if (def.keywords?.unplayable) continue;
+    if (def.cost === -1) continue;            // X 费牌数值随 xValue 变
+
+    for (const upgraded of [false, true]) {
+      const eff: Record<string, unknown> = upgraded
+        ? ((def as unknown as { upgradedEffects?: Record<string, unknown> }).upgradedEffects ?? def.effects as unknown as Record<string, unknown>)
+        : (def.effects as unknown as Record<string, unknown>);
+      if (!eff || eff.custom) continue;
+      // 这些字段会把效果推迟到选牌流程，实测口径不成立
+      if (eff.discard || eff.discardAndDraw || eff.exhaustFromHand
+        || eff.returnToHand || eff.putOnTop || eff.randomHits) continue;
+
+      const asserted = NUMERIC_CARD_FIELDS.filter(f => typeof eff[f] === 'number' && (eff[f] as number) > 0);
+      if (asserted.length === 0) continue;
+
+      // 干净的基线：无遗物、无 buff、敌人无格挡且血厚
+      const base = makePlayer(def.character as never);
+      const p: PlayerState = { ...base, relics: [], deck: [] };
+      const enemy = { ...simpleEnemy(rng, 'monster', 0), currentHp: 9999, maxHp: 9999, block: 0, buffs: [], isDead: false };
+      let c = initCombat(p, [enemy], rng, 0);
+      const card: CardInstance = {
+        ...def, uid: 'num_probe', upgraded, upgradeCount: upgraded ? 1 : 0, costThisTurn: 0,
+      };
+      c = {
+        ...c,
+        relics: [],
+        hand: [card],
+        drawPile: [],
+        discardPile: [],
+        energy: 99,
+        maxEnergy: 99,
+        playerBlock: 0,
+        playerHp: Math.floor(c.playerMaxHp / 2),   // 留出治疗空间
+        playerBuffs: [],
+      };
+
+      const target = c.enemies[0];
+      const before = {
+        hp: c.playerHp, maxHp: c.playerMaxHp, block: c.playerBlock, energy: c.energy,
+        enemyHp: target.currentHp,
+        enemyBuffs: new Map(target.buffs.map(b => [String(b.id), b.amount])),
+        playerBuffs: new Map<string, number>(),
+      };
+      let out: CombatState;
+      try {
+        out = playCard(c, 'num_probe', def.target === 'enemy' || def.target === 'random_enemy' ? target.uid : null, p, [], rng);
+      } catch (err: unknown) {
+        fail(area, `${def.name}${upgraded ? '+' : ''} 打出抛异常：${(err as Error)?.message ?? err}`);
+        continue;
+      }
+      checks++;
+      verified++;
+
+      const tag = `${def.name}${upgraded ? '+' : ''}`;
+      const enemyAfter = out.enemies[0];
+      const pBuff = (id: string) => out.playerBuffs.find(b => String(b.id) === id)?.amount ?? 0;
+
+      for (const f of asserted) {
+        const declared = eff[f] as number;
+        let actual: number | null = null;
+        let expected = declared;
+        switch (f) {
+          case 'damage':
+            actual = before.enemyHp - (enemyAfter?.currentHp ?? 0);
+            expected = declared * ((eff.hits as number) ?? 1);
+            break;
+          case 'block': actual = out.playerBlock - before.block; break;
+          case 'heal':
+            actual = out.playerHp - before.hp;
+            expected = Math.min(declared, before.maxHp - before.hp);
+            break;
+          case 'maxHpGain': actual = out.playerMaxHp - before.maxHp; break;
+          case 'selfDamage': actual = before.hp - out.playerHp; break;
+          case 'energyGain': actual = out.energy - before.energy; break;
+          case 'vulnerable': case 'weak': case 'frail': case 'poison':
+            actual = (enemyAfter?.buffs.find(b => String(b.id) === f)?.amount ?? 0)
+              - (before.enemyBuffs.get(f) ?? 0);
+            break;
+          case 'strength': case 'dexterity': case 'focus':
+            actual = pBuff(f);
+            break;
+          default: actual = null;
+        }
+        if (actual === null) continue;
+        if (actual !== expected) {
+          mismatches.push(`${tag}.${f}: 数据声明 ${declared}，实测 ${actual}（期望 ${expected}）`);
+        }
+      }
+    }
+  }
+
+  console.log(`  [${area}] 逐张核对 ${verified} 次（基础版 + 升级版，仅无 custom 的卡）`);
+  if (mismatches.length > 0) {
+    for (const m of mismatches.slice(0, 15)) fail(area, m);
+    if (mismatches.length > 15) fail(area, `……另有 ${mismatches.length - 15} 处数值不一致`);
+  }
+}
+
+// ============================================================
+// 9.2 事件逐条选项实调
+// ============================================================
+// 口径：把每个事件的**每一条选项**都真跑一遍，断言确实产生了变化
+// （玩家数值/牌组/遗物/药水/阶段/选牌面板/结果面板 任一变化）。
+function checkEventChoices() {
+  const area = '事件选项';
+  const S = useGame;
+  const noop: string[] = [];
+  let tested = 0;
+
+  for (const ev of EVENTS) {
+    for (let ci = 0; ci < ev.choices.length; ci++) {
+      const choice = ev.choices[ci];
+      S.getState().startGame('ironclad', 0);
+      const st0 = S.getState();
+      // 富状态：金币充足、满血、牌组够厚、带两件非初始遗物（damageEquipment 用）
+      const extraRelics = RELICS
+        .filter(r => r.rarity !== 'starter' && !st0.player.relics.some(pr => pr.id === r.id))
+        .slice(0, 2)
+        .map(r => ({ ...r, counter: 0, enabled: true }));
+      S.setState({
+        phase: 'event',
+        currentEvent: ev,
+        eventSelect: null,
+        eventResult: null,
+        player: {
+          ...st0.player,
+          hp: st0.player.maxHp,
+          gold: 9999,
+          relics: [...st0.player.relics, ...extraRelics],
+        },
+      });
+
+      const before = globalSig(S.getState());
+      const beforePhase = S.getState().phase;
+      try {
+        S.getState().chooseEventChoice(ci);
+      } catch (err: unknown) {
+        fail(area, `事件「${ev.name}」选项 ${ci + 1}（${choice.text}）抛异常：${(err as Error)?.message ?? err}`);
+        continue;
+      }
+      tested++;
+      const after = S.getState();
+      const changed = globalSig(after) !== before
+        || after.phase !== beforePhase
+        || !!after.eventSelect
+        || !!after.eventResult;
+      if (!changed) noop.push(`${ev.name} / ${choice.text}`);
+      checks++;
+    }
+  }
+
+  console.log(`  [${area}] 实调 ${tested} 条事件选项`);
+  if (noop.length > 0) {
+    for (const x of noop.slice(0, 12)) fail(area, `选项结算后毫无变化：${x}`);
+    if (noop.length > 12) fail(area, `……另有 ${noop.length - 12} 条`);
+  }
+}
+
+
+// ============================================================
+// 9.3 新遗物定向断言
+// ============================================================
+// 覆盖率是静态判定（「数据里写了 custom、引擎里有 handler」），
+// 之前出过假阳性（时机错配导致 handler 永不执行但被算作已实现）。
+// 这里对每个新接上的遗物做一次**行为**断言：真的改变了状态才算数。
+function relicInst(id: string, counter = 0): RelicInstance {
+  const def = getRelic(id);
+  if (!def) throw new Error(`遗物不存在: ${id}`);
+  return { ...def, counter, enabled: true };
+}
+
+/** 造一条「纯问号房」的链式地图，用于验证问号房相关的遗物 */
+function eventChainMap(count: number) {
+  const nodes = [];
+  for (let i = 0; i < count; i++) {
+    nodes.push({
+      id: `e${i}`, x: 3, y: 14 - i, type: 'event' as const,
+      edges: i < count - 1 ? [`e${i + 1}`] : [],
+      visited: false, current: false,
+    });
+  }
+  return { nodes, act: 1, currentNodeId: null, bossId: null };
+}
+
+/** 连续走进 count 个问号房，返回每次的结果 */
+function walkEventRooms(relicIds: string[], count: number) {
+  const S = useGame;
+  S.getState().startGame('ironclad', 0);
+  const base = S.getState().player.relics;
+  S.setState({
+    map: eventChainMap(count),
+    player: { ...S.getState().player, relics: [...base, ...relicIds.map(id => relicInst(id))] },
+  });
+  const out: { treasure: boolean; event: GameEvent | null }[] = [];
+  for (let i = 0; i < count; i++) {
+    S.getState().visitNode(`e${i}`);
+    const st = S.getState();
+    out.push({ treasure: st.phase === 'reward', event: st.currentEvent });
+    S.setState({ phase: 'map', currentEvent: null, eventSelect: null, eventResult: null, shopState: null });
+  }
+  return out;
+}
+
+/** 走完一场真实战斗（进入怪物节点 → 把敌人打到 1 血 → 全部打死 → 等奖励生成） */
+async function winOneCombat(extraRelicId?: string) {
+  const S = useGame;
+  S.getState().startGame('ironclad', 0);
+  // startGame 每次用新种子（遭遇可能是 2~3 只怪），这里统一成固定种子，
+  // 让「带遗物 / 不带遗物」两次跑到同一张地图、同一场遭遇，对比才成立
+  S.setState({ rng: new RNG(20260918) });
+  if (extraRelicId) {
+    S.setState({
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst(extraRelicId)] },
+    });
+  }
+  const start = getAvailableNodes(S.getState().map);
+  S.getState().visitNode(start[0].id);
+  let st = S.getState();
+  if (st.phase !== 'combat' || !st.combat) throw new Error('未能进入战斗');
+
+  // 每个敌人都配一张 0 费打击（遭遇可能是多只怪，只打死一只战斗不会结束）
+  const strike = getCard('strike_r')!;
+  const uids = st.combat.enemies.map(() => nextCardUid());
+  S.setState({
+    combat: {
+      ...st.combat,
+      enemies: st.combat.enemies.map(e => ({ ...e, currentHp: 1, block: 0 })),
+      hand: uids.map(uid => ({ ...strike, uid, upgraded: false, upgradeCount: 0, costThisTurn: 0 })),
+      energy: 9,
+    },
+  });
+  for (const uid of uids) {
+    const cur = S.getState();
+    if (!cur.combat) break;
+    const alive = cur.combat.enemies.find(e => !e.isDead && e.currentHp > 0);
+    if (!alive) break;
+    if (!cur.combat.hand.some(h => h.uid === uid)) break;
+    S.getState().playCardFromHand(uid, alive.uid);
+  }
+  await new Promise(r => setTimeout(r, 900));
+  return S.getState();
+}
+
+function checkDirectedRelicEffects() {
+  const area = '新遗物断言';
+  const S = useGame;
+  const rng = new RNG(424242);
+
+  // ---- 悬浮风筝：每回合第一次弃牌 +1 能量 ----
+  {
+    const p = makePlayer('ironclad');
+    const e = { ...simpleEnemy(rng, 'monster', 0), currentHp: 999, maxHp: 999, block: 0, buffs: [] };
+    let c = initCombat(p, [e], rng, 0);
+    c = { ...c, relics: [relicInst('hovering_kite')], energy: 3, maxEnergy: 3, hand: c.hand.slice(0, 2), playerBuffs: [] };
+    const uid = c.hand[0].uid;
+    const discarded = resolveCardSelect(
+      { ...c, cardSelect: { reason: 'discard', count: 1, allowCancel: false, prompt: '', selected: [uid], source: 'hand' } as CombatState['cardSelect'] },
+      rng
+    );
+    eq(area, '悬浮风筝：本回合首次弃牌 +1 能量', discarded.energy, 4);
+    // 同回合第二次弃牌不应再加
+    const uid2 = discarded.hand[0]?.uid;
+    const again = uid2
+      ? resolveCardSelect(
+        { ...discarded, cardSelect: { reason: 'discard', count: 1, allowCancel: false, prompt: '', selected: [uid2], source: 'hand' } as CombatState['cardSelect'] },
+        rng
+      )
+      : discarded;
+    eq(area, '悬浮风筝：同回合第二次弃牌不再加能量', again.energy, 4);
+  }
+
+  // ---- 赌徒筹码：开局弃掉起手牌并重抽等量 ----
+  {
+    const p = makePlayer('ironclad');
+    const e0 = simpleEnemy(rng, 'monster', 0);
+    const plain = initCombat(p, [{ ...e0, currentHp: 999, maxHp: 999 }], new RNG(7), 0);
+    const withChip = initCombat(
+      { ...p, relics: [relicInst('gambling_chip')] },
+      [{ ...e0, currentHp: 999, maxHp: 999 }], new RNG(7), 0
+    );
+    eq(area, '赌徒筹码：起手牌张数不变', withChip.hand.length, plain.hand.length);
+    const before = plain.hand.map(x => x.id).join(',');
+    const after = withChip.hand.map(x => x.id).join(',');
+    if (before === after) fail(area, '赌徒筹码：起手牌没有被弃掉重抽（与不带遗物完全相同）');
+    checks++;
+  }
+
+  // ---- 念珠手链：问号房不再出现带战斗的事件 ----
+  {
+    const rooms = walkEventRooms(['juzu_bracelet'], 14);
+    const combatEvents = rooms.filter(r => r.event
+      && r.event.choices.some(ch => ch.outcome.enterCombat || ch.outcome.combatEnemy));
+    eq(area, '念珠手链：14 个问号房中不含战斗事件', combatEvents.length, 0);
+    if (rooms.every(r => r.treasure)) fail(area, '念珠手链：14 个问号房全变成宝箱，显然不对');
+  }
+
+  // ---- 小箱子：每第 4 个问号房变宝箱 ----
+  {
+    const rooms = walkEventRooms(['tiny_chest'], 10);
+    const treasureAt = rooms.map((r, i) => (r.treasure ? i + 1 : 0)).filter(Boolean);
+    eq(area, '小箱子：第 4 / 8 个问号房变成宝箱', treasureAt.join(','), '4,8');
+  }
+
+  // ---- 勇气投石索：地图精英概率提高 ----
+  {
+    let plain = 0;
+    let boosted = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      plain += generateMap(seed, 1).nodes.filter(n => n.type === 'elite').length;
+      boosted += generateMap(seed, 1, { eliteChanceMultiplier: 2 }).nodes.filter(n => n.type === 'elite').length;
+    }
+    if (boosted <= plain) {
+      fail(area, `勇气投石索：40 张地图的精英数没有提高（${plain} → ${boosted}）`);
+    }
+    checks++;
+    // 同一 seed 下不带倍率时必须与旧行为一致（默认分布不能被改坏）
+    const a = generateMap(5, 1).nodes.map(n => `${n.id}:${n.type}`).join(',');
+    const b = generateMap(5, 1, { eliteChanceMultiplier: 1 }).nodes.map(n => `${n.id}:${n.type}`).join(',');
+    if (a !== b) fail(area, '勇气投石索：倍率为 1 时地图生成结果与默认不一致');
+    checks++;
+  }
+
+  // ---- 飞翼之靴：可前往任意未访问节点（Boss 除外）----
+  {
+    const map = generateMap(11, 1);
+    const normal = getAvailableNodes(map);
+    const free = getAvailableNodes(map, { anyNode: true });
+    if (free.length <= normal.length) {
+      fail(area, `飞翼之靴：可选节点没有变多（${normal.length} → ${free.length}）`);
+    }
+    checks++;
+    if (free.some(n => n.type === 'boss')) fail(area, '飞翼之靴：Boss 节点不应被跳过');
+    checks++;
+    if (canVisitNode(map, 'boss', { anyNode: true })) fail(area, '飞翼之靴：canVisitNode 放行了 Boss');
+    checks++;
+  }
+
+  // ---- 鸣碗：跳过卡牌奖励换 2 点最大生命 ----
+  {
+    S.getState().startGame('ironclad', 0);
+    const base = S.getState();
+    S.setState({
+      phase: 'reward',
+      rewardCards: [getCard('strike_r')!],
+      rewardGold: 0,
+      rewardRelic: null,
+      rewardPotion: null,
+      player: { ...base.player, relics: [...base.player.relics, relicInst('singing_bowl')] },
+    });
+    const hp0 = S.getState().player.hp;
+    const max0 = S.getState().player.maxHp;
+    S.getState().chooseRewardCard(null);
+    eq(area, '鸣碗：跳过奖励最大生命 +2', S.getState().player.maxHp, max0 + 2);
+    eq(area, '鸣碗：跳过奖励当前生命 +2', S.getState().player.hp, hp0 + 2);
+  }
+
+  // ---- 篝火四件套 ----
+  {
+    // 捕梦网
+    S.getState().startGame('ironclad', 0);
+    S.setState({
+      phase: 'rest',
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('dream_catcher')] },
+    });
+    const deck0 = S.getState().player.deck.length;
+    S.getState().restDreamCatcher();
+    eq(area, '捕梦网：给出 3 张候选', S.getState().restCardChoices.length, 3);
+    S.getState().restPickDreamCard(0);
+    eq(area, '捕梦网：选完后牌组 +1', S.getState().player.deck.length, deck0 + 1);
+    eq(area, '捕梦网：选完回到地图', S.getState().phase, 'map');
+
+    // 吉里亚
+    S.getState().startGame('ironclad', 0);
+    S.setState({
+      phase: 'rest',
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('girya')] },
+    });
+    for (let i = 0; i < 3; i++) {
+      S.setState({ phase: 'rest' });
+      S.getState().restGirya();
+    }
+    eq(area, '吉里亚：最多锻炼 3 次', getRelicCounter(S.getState().player.relics, 'girya'), 3);
+    S.setState({ phase: 'rest' });
+    S.getState().restGirya();
+    eq(area, '吉里亚：第 4 次不再增加', getRelicCounter(S.getState().player.relics, 'girya'), 3);
+    {
+      const p = { ...makePlayer('ironclad'), relics: [relicInst('girya', 3)] };
+      const c = initCombat(p, [simpleEnemy(rng, 'monster', 0)], rng, 0);
+      const str = c.playerBuffs.find(b => b.id === 'strength')?.amount ?? 0;
+      eq(area, '吉里亚：战斗开始按已锻炼次数给力量', str, 3);
+    }
+
+    // 和平烟斗
+    S.getState().startGame('ironclad', 0);
+    S.setState({
+      phase: 'rest',
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('peace_pipe')] },
+    });
+    const deckBefore = S.getState().player.deck.length;
+    const target = S.getState().player.deck[0].uid;
+    S.getState().restMeditate(target);
+    eq(area, '和平烟斗：牌组 -1', S.getState().player.deck.length, deckBefore - 1);
+    eq(area, '和平烟斗：移完回到地图', S.getState().phase, 'map');
+
+    // 铲子
+    S.getState().startGame('ironclad', 0);
+    S.setState({
+      phase: 'rest',
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('shovel')] },
+    });
+    const relicBefore = S.getState().player.relics.length;
+    S.getState().restDig();
+    eq(area, '铲子：获得一件遗物', S.getState().player.relics.length, relicBefore + 1);
+  }
+
+  // ---- 咖啡滴壶 / 聚变锤：负面效果真的生效（noRest / noSmith 此前无人消费）----
+  {
+    S.getState().startGame('ironclad', 0);
+    S.setState({
+      phase: 'rest',
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('coffee_dripper')] },
+    });
+    const hp0 = S.getState().player.hp;
+    S.getState().restHeal();
+    eq(area, '咖啡滴壶：篝火无法休息（血量不变）', S.getState().player.hp, hp0);
+
+    S.getState().startGame('ironclad', 0);
+    S.setState({
+      phase: 'rest',
+      player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('fusion_hammer')] },
+    });
+    const upBefore = S.getState().player.deck.filter(c => c.upgraded).length;
+    S.getState().restUpgrade(S.getState().player.deck[0].uid);
+    eq(area, '聚变锤：篝火无法锻造（无牌被升级）', S.getState().player.deck.filter(c => c.upgraded).length, upBefore);
+  }
+}
+
+// ============================================================
+// 9.4 拾取时（manual_use）遗物的定向断言
+// ============================================================
+function acquireRelicForTest(id: string) {
+  const S = useGame;
+  S.getState().startGame('ironclad', 0);
+  S.setState({
+    phase: 'reward',
+    rewardRelic: getRelic(id)!,
+    rewardCards: [],
+    rewardGold: 0,
+    rewardPotion: null,
+  });
+  S.getState().takeRelic();
+  return S.getState();
+}
+
+function checkPickupRelics() {
+  const area = '拾取遗物';
+  const S = useGame;
+  const rng = new RNG(20260917);
+
+  // ---- 星盘：选 3 张转化并升级 ----
+  {
+    const st = acquireRelicForTest('astrolabe');
+    const pick = st.pendingRelicPickup;
+    if (!pick || pick.mode !== 'transform_upgrade') {
+      fail(area, `星盘：没有进入选牌流程（pending=${pick ? pick.mode : 'null'}）`);
+    } else {
+      const deck0 = st.player.deck;
+      const ids0 = deck0.map(c => c.id);
+      const picked = deck0.slice(0, 3).map(c => c.uid);
+      picked.forEach(u => S.getState().toggleRelicPickupCard(u));
+      S.getState().confirmRelicPickup();
+      const deck1 = S.getState().player.deck;
+      eq(area, '星盘：牌组张数不变', deck1.length, deck0.length);
+      eq(area, '星盘：选中的 3 张已升级', deck1.filter((c, i) => picked.includes(deck0[i].uid) && c.upgraded).length, 3);
+      const changed = deck1.slice(0, 3).filter((c, i) => c.id !== ids0[i]).length;
+      if (changed === 0) fail(area, '星盘：3 张牌没有被转化（id 完全没变）');
+      checks++;
+      eq(area, '星盘：选完后关闭面板', S.getState().pendingRelicPickup, null);
+    }
+  }
+
+  // ---- 空笼：移除 2 张 ----
+  {
+    const st = acquireRelicForTest('empty_cage');
+    const pick = st.pendingRelicPickup;
+    if (!pick || pick.mode !== 'remove') {
+      fail(area, `空笼：没有进入选牌流程（pending=${pick ? pick.mode : 'null'}）`);
+    } else {
+      const before = st.player.deck.length;
+      st.player.deck.slice(0, 2).forEach(c => S.getState().toggleRelicPickupCard(c.uid));
+      S.getState().confirmRelicPickup();
+      eq(area, '空笼：移除 2 张', S.getState().player.deck.length, before - 2);
+    }
+  }
+
+  // ---- 多莉的镜子：复制 1 张 ----
+  {
+    const st = acquireRelicForTest('dollys_mirror');
+    const pick = st.pendingRelicPickup;
+    if (!pick || pick.mode !== 'duplicate') {
+      fail(area, `多莉的镜子：没有进入选牌流程（pending=${pick ? pick.mode : 'null'}）`);
+    } else {
+      const before = st.player.deck.length;
+      const src = st.player.deck[0];
+      S.getState().toggleRelicPickupCard(src.uid);
+      S.getState().confirmRelicPickup();
+      const after = S.getState().player.deck;
+      eq(area, '多莉的镜子：牌组 +1', after.length, before + 1);
+      eq(area, '多莉的镜子：复制的是选中的那张', after.filter(c => c.id === src.id).length,
+        st.player.deck.filter(c => c.id === src.id).length + 1);
+    }
+  }
+
+  // ---- 星象仪：升级 5 张 ----
+  {
+    const st = acquireRelicForTest('orrery');
+    const pick = st.pendingRelicPickup;
+    if (!pick || pick.mode !== 'upgrade') {
+      fail(area, `星象仪：没有进入选牌流程（pending=${pick ? pick.mode : 'null'}）`);
+    } else {
+      const up0 = st.player.deck.filter(c => c.upgraded).length;
+      st.player.deck.slice(0, 5).forEach(c => S.getState().toggleRelicPickupCard(c.uid));
+      S.getState().confirmRelicPickup();
+      eq(area, '星象仪：升级 5 张', S.getState().player.deck.filter(c => c.upgraded).length, up0 + 5);
+    }
+  }
+
+  // ---- 潘多拉之盒：所有打击/防御被转化 ----
+  {
+    const st = acquireRelicForTest('pandoras_box');
+    const left = S.getState().player.deck.filter(c =>
+      c.rarity === 'basic' && (c.id.startsWith('strike') || c.id.startsWith('defend')));
+    eq(area, '潘多拉之盒：牌组里不再有打击/防御', left.length, 0);
+    eq(area, '潘多拉之盒：牌组张数不变', S.getState().player.deck.length, st.player.deck.length);
+  }
+
+  // ---- 李的华夫饼：回复 30 生命 + 5 最大生命 ----
+  {
+    S.getState().startGame('ironclad', 0);
+    const base = S.getState().player;
+    S.setState({
+      phase: 'reward',
+      rewardRelic: getRelic('lees_waffle')!,
+      rewardCards: [], rewardGold: 0, rewardPotion: null,
+      player: { ...base, hp: 10, maxHp: base.maxHp },
+    });
+    S.getState().takeRelic();
+    eq(area, '李的华夫饼：最大生命 +5', S.getState().player.maxHp, base.maxHp + 5);
+    // 提升最大生命时当前生命同步 +5（10 + 30 + 5）
+    eq(area, '李的华夫饼：回复 30 点生命（含最大生命 +5 的同步）', S.getState().player.hp, 45);
+  }
+
+  // ---- 召唤之铃：+1 遗物 / +1 药水 / +1 诅咒 ----
+  {
+    S.getState().startGame('ironclad', 0);
+    const base = S.getState().player;
+    S.setState({
+      phase: 'reward',
+      rewardRelic: getRelic('calling_bell')!,
+      rewardCards: [], rewardGold: 0, rewardPotion: null,
+    });
+    S.getState().takeRelic();
+    const after = S.getState().player;
+    eq(area, '召唤之铃：遗物 +2（自身 + 额外 1 件）', after.relics.length, base.relics.length + 2);
+    eq(area, '召唤之铃：药水 +1', after.potions.length, 1);
+    eq(area, '召唤之铃：牌组 +1 张诅咒', after.deck.length, base.deck.length + 1);
+    eq(area, '召唤之铃：加进来的确实是诅咒',
+      after.deck[after.deck.length - 1].type, 'curse');
+  }
+
+  // ---- 小房子：最大生命 +1 / +50 金币 / 药水 / 遗物 / 三选一 ----
+  {
+    S.getState().startGame('ironclad', 0);
+    const base = S.getState().player;
+    S.setState({
+      phase: 'reward',
+      rewardRelic: getRelic('tiny_house')!,
+      rewardCards: [], rewardGold: 0, rewardPotion: null,
+    });
+    S.getState().takeRelic();
+    const st = S.getState();
+    eq(area, '小房子：最大生命 +1', st.player.maxHp, base.maxHp + 1);
+    eq(area, '小房子：金币 +50', st.player.gold, base.gold + 50);
+    eq(area, '小房子：药水 +1', st.player.potions.length, 1);
+    eq(area, '小房子：遗物 +2（自身 + 额外 1 件）', st.player.relics.length, base.relics.length + 2);
+    eq(area, '小房子：进入三选一加牌', st.pendingRelicPickup?.mode, 'addCardChoice');
+    if (st.pendingRelicPickup?.mode === 'addCardChoice') {
+      const before = st.player.deck.length;
+      S.getState().pickRelicAddCard(0);
+      eq(area, '小房子：选完牌组 +1', S.getState().player.deck.length, before + 1);
+    }
+  }
+
+  // ---- 蓝蜡烛：诅咒可以打出 ----
+  {
+    const p = makePlayer('ironclad');
+    const curse = getCard('regret')!;
+    const e = { ...simpleEnemy(rng, 'monster', 0), currentHp: 999, maxHp: 999, block: 0, buffs: [] };
+    let c = initCombat(p, [e], rng, 0);
+    const inst: CardInstance = { ...curse, uid: 'curse_probe', upgraded: false, upgradeCount: 0, costThisTurn: 0 };
+    c = { ...c, hand: [inst], energy: 3, playerBuffs: [] };
+    eq(area, '蓝蜡烛：没遗物时诅咒不可打出', canPlayCard(inst, { ...c, relics: [] }).ok, false);
+    eq(area, '蓝蜡烛：持有时诅咒可打出',
+      canPlayCard(inst, { ...c, relics: [relicInst('blue_candle')] }).ok, true);
+    // 注意：playCard 的 relics 参数是权威来源（传 [] 会清空遗物），必须传同一份
+    const candleRelics = [relicInst('blue_candle')];
+    const out = playCard({ ...c, relics: candleRelics }, 'curse_probe', null, p, candleRelics, rng);
+    eq(area, '蓝蜡烛：代价是失去 1 点生命', out.playerHp, c.playerHp - 1);
+    if (out.discardPile.some(x => x.uid === 'curse_probe')) {
+      fail(area, '蓝蜡烛：打出的诅咒应被消耗，却进了弃牌堆');
+    }
+    checks++;
+  }
+
+  // ---- 冰冻之眼：抽牌堆顺序可见（UI 层由 ui:scenes 断言，这里只验标记）----
+  {
+    eq(area, '冰冻之眼：遗物存在且启用', hasRelic([relicInst('frozen_eye')], 'frozen_eye'), true);
+  }
+
+  // ---- 棱柱碎片：奖励里出现其他角色的卡 ----
+  {
+    // 该断言需要真的打完一场战斗（奖励在战斗结束时生成），放在 async 版本里
+  }
+}
+
+async function checkPrismaticShard() {
+  const area = '棱柱碎片';
+  const plain = await winOneCombat();
+  const prismatic = await winOneCombat('prismatic_shard');
+
+  if (prismatic.rewardCards.length === 0) {
+    fail(area, `带棱柱碎片打完一场战斗后没有生成卡牌奖励，断言无效`
+      + `（phase=${prismatic.phase}, 战斗=${prismatic.combat ? '有' : '无'},`
+      + ` 遗物=${prismatic.player.relics.map(r => r.id).join('/')},`
+      + ` 血量=${prismatic.player.hp}）`);
+    return;
+  }
+  checks++;
+  const foreign = prismatic.rewardCards.filter(c => c.character !== 'ironclad');
+  if (foreign.length === 0) {
+    fail(area, `棱柱碎片：3 张奖励全是本角色卡（${prismatic.rewardCards.map(c => c.name).join('、')}）`);
+  }
+  const plainForeign = plain.rewardCards.filter(c => c.character !== 'ironclad');
+  if (plainForeign.length > 0) {
+    fail(area, `不带棱柱碎片也出现了其他角色的卡：${plainForeign.map(c => c.name).join('、')}`);
+  }
+  checks++;
+  console.log(`  [${area}] 奖励池对比：无遗物 ${plain.rewardCards.length} 张全为本角色 / 有遗物 ${prismatic.rewardCards.length} 张中 ${foreign.length} 张来自其他角色`);
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -1183,6 +1854,11 @@ export default async function main() {
   checkRelicCoverage();
   checkRelicEffects();
   checkEventOutcomes();
+  checkCardNumbers();
+  checkEventChoices();
+  checkDirectedRelicEffects();
+  checkPickupRelics();
+  await checkPrismaticShard();
   checkRunProgression();
   await checkRunPersistence();
 

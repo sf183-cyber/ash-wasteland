@@ -225,6 +225,121 @@ try {
     }
   }
 
+  // ---------- 场景 7：牌堆查看器（抽牌堆顺序只有「冰冻之眼」可见） ----------
+  await page.evaluate(() => {
+    const G = window.__game;
+    G.getState().startGame('ironclad', 0);
+    const start = G.getState().map.nodes.filter(n => n.y === 14);
+    G.getState().visitNode(start[0].id);
+  });
+  await page.waitForTimeout(500);
+
+  if (await page.locator('.sts-end-turn-btn').count() > 0) {
+    await page.keyboard.press('v');
+    await page.waitForTimeout(350);
+    let pileText = await page.locator('body').innerText();
+    if (!pileText.includes('未持有')) {
+      fail('未持冰冻之眼时，抽牌堆查看器没有给出「牌序未知」的提示');
+    }
+    await page.screenshot({ path: path.join(shotDir, '8-pile-viewer-locked.png') });
+
+    // 装备冰冻之眼 → 应按真实顺序显示（#1 为下一张）
+    await page.evaluate(() => {
+      const G = window.__game;
+      const relic = {
+        id: 'frozen_eye', name: '冰冻之眼', rarity: 'shop', trigger: 'passive',
+        description: '查看抽牌堆时，卡牌按顺序显示。',
+        effect: { custom: 'frozen_eye' }, counter: 0, enabled: true,
+      };
+      G.setState({ player: { ...G.getState().player, relics: [...G.getState().player.relics, relic] } });
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await page.keyboard.press('v');
+    await page.waitForTimeout(350);
+    pileText = await page.locator('body').innerText();
+    if (!pileText.includes('#1')) {
+      fail('装备冰冻之眼后仍看不到抽牌堆的牌序（应显示 #1、#2…）');
+    }
+    await page.screenshot({ path: path.join(shotDir, '9-pile-viewer-ordered.png') });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+
+    // ---------- 场景 8：药水三选一 ----------
+    await page.evaluate(() => {
+      const G = window.__game;
+      const c = G.getState().combat;
+      G.setState({ combat: { ...c, potionChoices: G.getState().player.deck.slice(0, 3) } });
+    });
+    await page.waitForTimeout(350);
+    const choiceText = await page.locator('body').innerText();
+    if (!choiceText.includes('选择一张牌')) fail('药水三选一面板没有渲染');
+    const handBefore = await page.evaluate(() => window.__game.getState().combat.hand.length);
+    // 药水面板里只有 3 张候选卡（没有别的按钮），直接按容器取
+    const choiceCards = page.locator('.fixed.inset-0.z-50 button');
+    if (await choiceCards.count() === 0) fail('药水三选一面板里没有候选卡牌');
+    else {
+      await choiceCards.first().click();
+      await page.waitForTimeout(350);
+      const after = await page.evaluate(() => {
+        const s = window.__game.getState();
+        const last = s.combat.hand[s.combat.hand.length - 1];
+        return {
+          hand: s.combat.hand.length,
+          choices: s.combat.potionChoices,
+          lastCost: last?.costThisTurn,
+        };
+      });
+      if (after.hand !== handBefore + 1) fail(`药水三选一：手牌 ${handBefore} → ${after.hand}，期望 +1`);
+      if (after.choices !== null) fail('药水三选一：选完后候选没有清空');
+      if (after.lastCost !== 0) fail(`药水三选一：加入的牌费用应为 0，实际 ${after.lastCost}`);
+    }
+    if (await page.locator('.fixed.inset-0.z-50 button').count() > 0) {
+      fail('药水三选一面板选择后没有关闭');
+    }
+
+    // ---------- 场景 9：遗物拾取选牌面板（空笼：移除 2 张） ----------
+    await page.evaluate(() => {
+      const G = window.__game;
+      G.setState({
+        phase: 'map',
+        combat: null,
+        pendingRelicPickup: {
+          relicId: 'empty_cage', relicName: '空笼', mode: 'remove', count: 2,
+          choices: [], title: '空笼', prompt: '选择要移除的卡牌', selected: [],
+        },
+      });
+    });
+    await page.waitForTimeout(350);
+    const pickupText = await page.locator('body').innerText();
+    if (!pickupText.includes('空笼')) fail('遗物拾取面板没有渲染标题');
+    const deckBefore = await page.evaluate(() => window.__game.getState().player.deck.length);
+    // 牌组网格在面板内的 .grid 里，避免把「确认」按钮也选中
+    const pickupCards = page.locator('.fixed.inset-0.z-50 .grid button');
+    if (await pickupCards.count() < 2) {
+      fail('遗物拾取面板里的可选卡牌少于 2 张');
+    } else {
+      await pickupCards.nth(0).click();
+      await pickupCards.nth(1).click();
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: path.join(shotDir, '10-relic-pickup.png') });
+      const okBtn = page.locator('.fixed.inset-0.z-50 button').filter({ hasText: /^确认/ }).first();
+      if (await okBtn.count() === 0) fail('遗物拾取面板没有确认按钮');
+      else {
+        await okBtn.click();
+        await page.waitForTimeout(350);
+        const after = await page.evaluate(() => ({
+          deck: window.__game.getState().player.deck.length,
+          pending: window.__game.getState().pendingRelicPickup,
+        }));
+        if (after.deck !== deckBefore - 2) fail(`空笼移除后牌组 ${deckBefore} → ${after.deck}，期望 -2`);
+        if (after.pending !== null) fail('遗物拾取：确认后面板没有关闭');
+      }
+    }
+  } else {
+    warn('未进入战斗，跳过牌堆查看器 / 药水三选一 / 遗物拾取场景');
+  }
+
   // ---------- 场景 6：刷新后能从存档继续跑局 ----------
   await page.evaluate(() => {
     const G = window.__game;
@@ -271,7 +386,7 @@ try {
   fail(`场景验证脚本异常：${e?.message ?? e}`);
 } finally {
   console.log('=== 确定性场景验证 ===');
-  if (findings.length === 0) console.log('  全部通过（事件选牌 / 结果面板 / 选项锁定 / 战斗内选牌 / 键盘操作 / 跑局存档）');
+  if (findings.length === 0) console.log('  全部通过（事件选牌 / 结果面板 / 选项锁定 / 战斗内选牌 / 键盘操作 / 牌堆查看器 / 药水三选一 / 遗物拾取 / 跑局存档）');
   for (const [l, m] of findings) console.log(`  [${l}] ${m}`);
   await browser.close();
   dev.kill();

@@ -1,0 +1,977 @@
+import type { EnemyDef } from '../types';
+
+// ============================================================
+// 第二幕 / 第三幕敌人
+// ============================================================
+// 数值来源：https://slaythespire.wiki.gg/wiki/（?action=raw 逐页核对）
+// HP 为主难度区间，hpRange 为 A7+/A8+/A9+ 区间。
+//
+// 说明：StS 里不少敌人靠专属 Power（Flying / Confused / Malleable / Slow / Life Link /
+// Curiosity / Strength Up / Minion …）工作，本实现尚未建这些 buff 管线，
+// 因此相关招式要么以「近似效果 + 战斗日志标注」处理，要么保留 custom 让引擎打出
+// [未实现] 提示（验证器会把它报成 WARN，属有意暴露而非静默）。
+// ============================================================
+
+export const ACT2_ENEMIES: EnemyDef[] = [
+  // ============================================================
+  // Act 2 — 普通敌人
+  // ============================================================
+
+  // 鸟 — 25-31（A7+ 26-33）。飞行机制（Flying 3：受攻击伤害减半，一回合内打够次数才落地）
+  // 未实现，故只保留落地后的三招。
+  {
+    id: 'byrd',
+    name: '鸟',
+    acts: [2],
+    maxHp: [25, 31],
+    hpRange: [26, 33],
+    color: '#8fb8d8',
+    aiType: 'random',
+    firstMove: 'peck',
+    moves: [
+      {
+        id: 'peck',
+        name: '啄击',
+        intent: { type: 'attack', damage: 1, hits: 5, multiplier: 5, description: '造成 1×5 伤害。' },
+      },
+      {
+        id: 'caw',
+        name: '啼叫',
+        intent: { type: 'buff', strength: 1, description: '获得 1 点力量。' },
+      },
+      {
+        id: 'swoop',
+        name: '俯冲',
+        intent: { type: 'attack', damage: 12, description: '造成 12 点伤害。' },
+      },
+    ],
+  },
+
+  // 神选者 — 95-99（A7+ 98-103）
+  {
+    id: 'chosen',
+    name: '神选者',
+    acts: [2],
+    maxHp: [95, 99],
+    hpRange: [98, 103],
+    color: '#7a6aa5',
+    aiType: 'custom',
+    customAi: 'chosen',
+    firstMove: 'poke',
+    moves: [
+      {
+        id: 'poke',
+        name: '戳刺',
+        intent: { type: 'attack', damage: 5, hits: 2, multiplier: 2, description: '造成 5×2 伤害。' },
+      },
+      {
+        id: 'hex',
+        name: '六芒诅咒',
+        intent: { type: 'debuff', description: '给予「六芒诅咒」（打出非攻击牌时洗入茫然）。' },
+        custom: 'chosen_hex',
+      },
+      {
+        id: 'debilitate',
+        name: '削弱',
+        intent: { type: 'debuff_attack', damage: 10, vulnerable: 2, description: '造成 10 点伤害并给予 2 层易伤。' },
+      },
+      {
+        id: 'drain',
+        name: '汲取',
+        intent: { type: 'debuff', weak: 3, description: '给予你 3 层虚弱，自身获得 3 点力量。' },
+        custom: 'chosen_drain',
+      },
+      {
+        id: 'zap',
+        name: '电击',
+        intent: { type: 'attack', damage: 18, description: '造成 18 点伤害。' },
+      },
+    ],
+  },
+
+  // 甲壳寄生虫 — 68-72（A7+ 70-75）。板甲 14；吸命回复未格挡伤害。
+  {
+    id: 'shelled_parasite',
+    name: '甲壳寄生虫',
+    acts: [2],
+    maxHp: [68, 72],
+    hpRange: [70, 75],
+    color: '#8a7a5a',
+    aiType: 'custom',
+    customAi: 'shelled_parasite',
+    firstMove: 'double_strike',
+    startBuffs: { platedArmor: 14 },
+    moves: [
+      {
+        id: 'double_strike',
+        name: '双重打击',
+        intent: { type: 'attack', damage: 6, hits: 2, multiplier: 2, description: '造成 6×2 伤害。' },
+      },
+      {
+        id: 'life_suck',
+        name: '吸命',
+        intent: { type: 'buff_attack', damage: 10, description: '造成 10 点伤害，回复等同于未格挡伤害的生命。' },
+        custom: 'shelled_parasite_life_suck',
+      },
+      {
+        id: 'fell',
+        name: '猛击',
+        intent: { type: 'debuff_attack', damage: 18, frail: 2, description: '造成 18 点伤害并给予 2 层沉重。' },
+      },
+    ],
+  },
+
+  // 球形守卫 — 20 血，开局 40 格挡 + 3 工件 + 壁垒（格挡不衰减未实现）
+  {
+    id: 'spheric_guardian',
+    name: '球形守卫',
+    acts: [2, 3],
+    maxHp: [20, 20],
+    color: '#a0b8c8',
+    aiType: 'custom',
+    customAi: 'spheric_guardian',
+    firstMove: 'activate',
+    startBuffs: { artifact: 3 },
+    startBlock: 40,
+    moves: [
+      {
+        id: 'activate',
+        name: '激活',
+        intent: { type: 'defend', block: 25, description: '获得 25 点格挡。' },
+      },
+      {
+        id: 'debuff_attack',
+        name: '削弱攻击',
+        intent: { type: 'debuff_attack', damage: 10, frail: 5, description: '造成 10 点伤害并给予 5 层沉重。' },
+      },
+      {
+        id: 'slam',
+        name: '猛击',
+        intent: { type: 'attack', damage: 10, hits: 2, multiplier: 2, description: '造成 10×2 伤害。' },
+      },
+      {
+        id: 'harden',
+        name: '硬化',
+        intent: { type: 'attack_defend', damage: 10, block: 15, description: '造成 10 点伤害并获得 15 点格挡。' },
+      },
+    ],
+  },
+
+  // 蛇草 — 75-79（A7+ 78-82）。柔韧（Malleable 3）未实现。
+  {
+    id: 'snake_plant',
+    name: '蛇草',
+    acts: [2],
+    maxHp: [75, 79],
+    hpRange: [78, 82],
+    color: '#5a9a5a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'chomp_chomp',
+        name: '连咬',
+        intent: { type: 'attack', damage: 7, hits: 3, multiplier: 3, description: '造成 7×3 伤害。' },
+      },
+      {
+        id: 'enfeebling_spores',
+        name: '衰弱孢子',
+        intent: { type: 'debuff', frail: 2, weak: 2, description: '给予 2 层沉重和 2 层虚弱。' },
+      },
+    ],
+  },
+
+  // 蛇蜥 — 114-120（A7+ 120-125）。困惑（Confused）未实现，仅标注。
+  {
+    id: 'snecko',
+    name: '蛇蜥',
+    acts: [2],
+    maxHp: [114, 120],
+    hpRange: [120, 125],
+    color: '#6a8a3a',
+    aiType: 'custom',
+    customAi: 'snecko',
+    firstMove: 'perplexing_glare',
+    moves: [
+      {
+        id: 'perplexing_glare',
+        name: '困惑凝视',
+        intent: { type: 'debuff', description: '给予「困惑」（费用随机化，未实现）。' },
+        custom: 'snecko_perplexing_glare',
+      },
+      {
+        id: 'bite',
+        name: '撕咬',
+        intent: { type: 'attack', damage: 15, description: '造成 15 点伤害。' },
+      },
+      {
+        id: 'tail_whip',
+        name: '尾鞭',
+        intent: { type: 'debuff_attack', damage: 8, vulnerable: 2, description: '造成 8 点伤害并给予 2 层易伤。' },
+      },
+    ],
+  },
+
+  // 百夫长 — 76-80（A7+ 78-83）
+  {
+    id: 'centurion',
+    name: '百夫长',
+    acts: [2],
+    maxHp: [76, 80],
+    hpRange: [78, 83],
+    color: '#b8a060',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'slash',
+        name: '斩击',
+        intent: { type: 'attack', damage: 12, description: '造成 12 点伤害。' },
+      },
+      {
+        id: 'protect',
+        name: '保护',
+        intent: { type: 'defend', description: '为神秘者提供 15 点格挡（无神秘者时为自己）。' },
+        custom: 'centurion_protect',
+      },
+      {
+        id: 'fury',
+        name: '狂怒',
+        intent: { type: 'attack', damage: 6, hits: 3, multiplier: 3, description: '造成 6×3 伤害。' },
+      },
+    ],
+  },
+
+  // 神秘者 — 48-56（A7+ 50-58）。治疗未满血敌人 / 全体加力量。
+  {
+    id: 'mystic',
+    name: '神秘者',
+    acts: [2],
+    maxHp: [48, 56],
+    hpRange: [50, 58],
+    color: '#8a6ab8',
+    aiType: 'custom',
+    customAi: 'mystic',
+    moves: [
+      {
+        id: 'attack',
+        name: '攻击',
+        intent: { type: 'debuff_attack', damage: 8, frail: 2, description: '造成 8 点伤害并给予 2 层沉重。' },
+      },
+      {
+        id: 'buff',
+        name: '祝福',
+        intent: { type: 'buff', description: '所有敌人获得 2 点力量。' },
+        custom: 'mystic_buff',
+      },
+      {
+        id: 'heal',
+        name: '治疗',
+        intent: { type: 'buff', description: '所有敌人回复 16 点生命。' },
+        custom: 'mystic_heal',
+      },
+    ],
+  },
+
+  // 劫匪 — 48-52（A7+ 50-54）。偷窃（Thievery 15）与逃跑未实现，仅标注。
+  {
+    id: 'mugger',
+    name: '劫匪',
+    acts: [2],
+    maxHp: [48, 52],
+    hpRange: [50, 54],
+    color: '#5a7a8a',
+    aiType: 'custom',
+    customAi: 'mugger',
+    firstMove: 'mug',
+    moves: [
+      {
+        id: 'mug',
+        name: '抢夺',
+        intent: { type: 'attack', damage: 10, description: '造成 10 点伤害并窃取金币（偷窃未实现）。' },
+        custom: 'thief_mug',
+      },
+      {
+        id: 'lunge',
+        name: '猛冲',
+        intent: { type: 'attack', damage: 16, description: '造成 16 点伤害。' },
+      },
+      {
+        id: 'smoke_bomb',
+        name: '烟雾弹',
+        intent: { type: 'defend', block: 11, description: '获得 11 点格挡。' },
+      },
+      {
+        id: 'escape',
+        name: '逃跑',
+        intent: { type: 'unknown', description: '带着窃取的金币逃离战斗（未实现）。' },
+        custom: 'thief_escape',
+      },
+    ],
+  },
+
+  // ============================================================
+  // Act 2 — 精英
+  // ============================================================
+
+  // 小鬼头目 — 140-148（A9+ 145-155）
+  {
+    id: 'gremlin_leader',
+    name: '小鬼头目',
+    acts: [2],
+    maxHp: [140, 148],
+    hpRange: [145, 155],
+    color: '#a05a5a',
+    isElite: true,
+    aiType: 'custom',
+    customAi: 'gremlin_leader',
+    moves: [
+      {
+        id: 'encourage',
+        name: '鼓舞',
+        intent: { type: 'defend_buff', block: 6, description: '其他敌人获得 6 点格挡，全体获得 3 点力量。' },
+        custom: 'gremlin_leader_encourage',
+      },
+      {
+        id: 'stab',
+        name: '刺击',
+        intent: { type: 'attack', damage: 6, hits: 3, multiplier: 3, description: '造成 6×3 伤害。' },
+      },
+      {
+        id: 'rally',
+        name: '集结！',
+        intent: { type: 'unknown', description: '召唤 2 只随机小鬼。' },
+        custom: 'gremlin_leader_rally',
+      },
+    ],
+  },
+
+  // 刺书 — 160-164（A9+ 168-172）。连续刺击段数随使用次数增长。
+  {
+    id: 'book_of_stabbing',
+    name: '刺书',
+    acts: [2],
+    maxHp: [160, 164],
+    hpRange: [168, 172],
+    color: '#8a4a6a',
+    isElite: true,
+    aiType: 'custom',
+    customAi: 'book_of_stabbing',
+    moves: [
+      {
+        id: 'multi_stab',
+        name: '连续刺击',
+        intent: { type: 'attack', damage: 6, hits: 2, multiplier: 2, description: '造成 6×N 伤害（N = 本场使用次数 + 2）。' },
+        custom: 'book_multi_stab',
+      },
+      {
+        id: 'big_stab',
+        name: '猛刺',
+        intent: { type: 'attack', damage: 21, description: '造成 21 点伤害。' },
+      },
+    ],
+  },
+
+  // 工头 — 54-60（A7+ 57-64）
+  {
+    id: 'taskmaster',
+    name: '工头',
+    acts: [2],
+    maxHp: [54, 60],
+    hpRange: [57, 64],
+    color: '#7a5a4a',
+    isElite: true,
+    aiType: 'random',
+    moves: [
+      {
+        id: 'scouring_whip',
+        name: '鞭笞',
+        intent: { type: 'debuff_attack', damage: 7, description: '造成 7 点伤害，将 1 张「伤口」洗入弃牌堆。' },
+        custom: 'taskmaster_scouring_whip',
+      },
+    ],
+  },
+
+  // ============================================================
+  // Act 2 — Boss
+  // ============================================================
+
+  // 青铜自动机 — 300（A9+ 320），开局 3 工件，首回合召唤 2 个青铜球
+  {
+    id: 'bronze_automaton',
+    name: '青铜自动机',
+    acts: [2],
+    maxHp: [300, 300],
+    hpRange: [320, 320],
+    color: '#b08040',
+    isBoss: true,
+    aiType: 'custom',
+    customAi: 'bronze_automaton',
+    firstMove: 'spawn_orbs',
+    startBuffs: { artifact: 3 },
+    moves: [
+      {
+        id: 'spawn_orbs',
+        name: '召唤能量球',
+        intent: { type: 'unknown', description: '召唤 2 个青铜球。' },
+        custom: 'automaton_spawn_orbs',
+      },
+      {
+        id: 'flail',
+        name: '连枷',
+        intent: { type: 'attack', damage: 7, hits: 2, multiplier: 2, description: '造成 7×2 伤害。' },
+      },
+      {
+        id: 'boost',
+        name: '增强',
+        intent: { type: 'defend_buff', block: 9, strength: 3, description: '获得 3 点力量和 9 点格挡。' },
+      },
+      {
+        id: 'hyper_beam',
+        name: '超能光束',
+        intent: { type: 'attack', damage: 45, description: '造成 45 点伤害。' },
+      },
+      {
+        id: 'stunned',
+        name: '眩晕',
+        intent: { type: 'unknown', description: '本回合无动作。' },
+      },
+    ],
+  },
+
+  // 青铜球 — 52-58（A7+ 54-60），仅由自动机召唤
+  {
+    id: 'bronze_orb',
+    name: '青铜球',
+    acts: [],
+    maxHp: [52, 58],
+    hpRange: [54, 60],
+    color: '#c8a050',
+    aiType: 'custom',
+    customAi: 'bronze_orb',
+    moves: [
+      {
+        id: 'stasis',
+        name: '停滞',
+        intent: { type: 'debuff', description: '夺取你抽牌堆中最高稀有度的一张牌（未实现）。' },
+        custom: 'bronze_orb_stasis',
+      },
+      {
+        id: 'support_beam',
+        name: '支援光束',
+        intent: { type: 'defend', description: '青铜自动机获得 12 点格挡。' },
+        custom: 'bronze_orb_support_beam',
+      },
+      {
+        id: 'beam',
+        name: '光束',
+        intent: { type: 'attack', damage: 8, description: '造成 8 点伤害。' },
+      },
+    ],
+  },
+
+  // 冠军 — 420（A9+ 440）。血线过半后进入二阶段（愤怒 → 处决 → 随机×2 + 处决）
+  {
+    id: 'the_champ',
+    name: '冠军',
+    acts: [2],
+    maxHp: [420, 420],
+    hpRange: [440, 440],
+    color: '#b05050',
+    isBoss: true,
+    aiType: 'custom',
+    customAi: 'the_champ',
+    moves: [
+      {
+        id: 'heavy_slash',
+        name: '重斩',
+        intent: { type: 'attack', damage: 16, description: '造成 16 点伤害。' },
+      },
+      {
+        id: 'face_slap',
+        name: '扇击',
+        intent: { type: 'debuff_attack', damage: 12, frail: 2, vulnerable: 2, description: '造成 12 点伤害，给予 2 层沉重与 2 层易伤。' },
+      },
+      {
+        id: 'defensive_stance',
+        name: '防御姿态',
+        intent: { type: 'defend_buff', block: 15, description: '获得 15 点格挡和 5 层金属化（金属化未实现）。' },
+        custom: 'champ_defensive_stance',
+      },
+      {
+        id: 'gloat',
+        name: '自夸',
+        intent: { type: 'buff', strength: 2, description: '获得 2 点力量。' },
+      },
+      {
+        id: 'taunt',
+        name: '嘲讽',
+        intent: { type: 'debuff', weak: 2, vulnerable: 2, description: '给予 2 层虚弱和 2 层易伤。' },
+      },
+      {
+        id: 'anger',
+        name: '愤怒',
+        intent: { type: 'buff', strength: 6, description: '清除自身所有负面状态，获得 6 点力量。' },
+        custom: 'champ_anger',
+      },
+      {
+        id: 'execute',
+        name: '处决',
+        intent: { type: 'attack', damage: 10, hits: 2, multiplier: 2, description: '造成 10×2 伤害。' },
+      },
+    ],
+  },
+
+  // 收藏家 — 282（A9+ 300），首回合召唤至多 2 个火炬头，第 4 回合必用超强诅咒
+  {
+    id: 'the_collector',
+    name: '收藏家',
+    acts: [2],
+    maxHp: [282, 282],
+    hpRange: [300, 300],
+    color: '#9a5aa8',
+    isBoss: true,
+    aiType: 'custom',
+    customAi: 'the_collector',
+    firstMove: 'spawn',
+    moves: [
+      {
+        id: 'spawn',
+        name: '召唤',
+        intent: { type: 'unknown', description: '召唤至多 2 个火炬头。' },
+        custom: 'collector_spawn',
+      },
+      {
+        id: 'fireball',
+        name: '火球',
+        intent: { type: 'attack', damage: 18, description: '造成 18 点伤害。' },
+      },
+      {
+        id: 'buff',
+        name: '祝福',
+        intent: { type: 'defend_buff', block: 15, description: '所有敌人获得 3 点力量，自身获得 15 点格挡。' },
+        custom: 'collector_buff',
+      },
+      {
+        id: 'mega_debuff',
+        name: '超强诅咒',
+        intent: { type: 'debuff', weak: 3, vulnerable: 3, frail: 3, description: '给予 3 层虚弱、3 层易伤、3 层沉重。' },
+      },
+    ],
+  },
+
+  // 火炬头 — 38-40（A7+ 40-45），仅由收藏家召唤
+  {
+    id: 'torch_head',
+    name: '火炬头',
+    acts: [],
+    maxHp: [38, 40],
+    hpRange: [40, 45],
+    color: '#d08040',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'tackle',
+        name: '冲撞',
+        intent: { type: 'attack', damage: 7, description: '造成 7 点伤害。' },
+      },
+    ],
+  },
+];
+
+export const ACT3_ENEMIES: EnemyDef[] = [
+  // ============================================================
+  // Act 3 — 普通敌人
+  // ============================================================
+
+  // 暗灵 — 48-56（A9+ 50-59）。生命链接/重生未实现（死亡即移除）。
+  {
+    id: 'darkling',
+    name: '暗灵',
+    acts: [3],
+    maxHp: [48, 56],
+    hpRange: [50, 59],
+    color: '#4a4a6a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'harden',
+        name: '硬化',
+        intent: { type: 'defend', block: 12, description: '获得 12 点格挡。' },
+      },
+      {
+        id: 'nip',
+        name: '啃咬',
+        intent: { type: 'attack', damage: 9, description: '造成 9 点伤害（开局在 7-11 间随机确定）。' },
+      },
+      {
+        id: 'chomp',
+        name: '撕咬',
+        intent: { type: 'attack', damage: 8, hits: 2, multiplier: 2, description: '造成 8×2 伤害。' },
+      },
+    ],
+  },
+
+  // 光球行者 — 90-96（A9+ 92-102）
+  {
+    id: 'orb_walker',
+    name: '光球行者',
+    acts: [3],
+    maxHp: [90, 96],
+    hpRange: [92, 102],
+    color: '#7a7ad0',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'laser',
+        name: '激光',
+        intent: { type: 'debuff_attack', damage: 10, description: '造成 10 点伤害，将 1 张「燃烧」洗入抽牌堆、1 张洗入弃牌堆。' },
+        custom: 'orb_walker_laser',
+      },
+      {
+        id: 'claw',
+        name: '爪击',
+        intent: { type: 'attack', damage: 15, description: '造成 15 点伤害。' },
+      },
+    ],
+  },
+
+  // 排斥者 — 29-35（A7+ 31-38）
+  {
+    id: 'repulsor',
+    name: '排斥者',
+    acts: [3],
+    maxHp: [29, 35],
+    hpRange: [31, 38],
+    color: '#5a8a8a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'daze',
+        name: '眩晕波',
+        intent: { type: 'debuff', description: '将 2 张「茫然」洗入抽牌堆。' },
+        custom: 'repulsor_daze',
+      },
+      {
+        id: 'attack',
+        name: '攻击',
+        intent: { type: 'attack', damage: 11, description: '造成 11 点伤害。' },
+      },
+    ],
+  },
+
+  // 自爆者 — 30（A7+ 30-35），固定 攻击→攻击→自爆
+  {
+    id: 'exploder',
+    name: '自爆者',
+    acts: [3],
+    maxHp: [30, 30],
+    hpRange: [30, 35],
+    color: '#d07050',
+    aiType: 'pattern',
+    movePattern: ['attack', 'attack', 'explode'],
+    moves: [
+      {
+        id: 'attack',
+        name: '攻击',
+        intent: { type: 'attack', damage: 9, description: '造成 9 点伤害。' },
+      },
+      {
+        id: 'explode',
+        name: '自爆',
+        intent: { type: 'attack', damage: 30, description: '造成 30 点伤害并自毁。' },
+        custom: 'enemy_self_destruct',
+      },
+    ],
+  },
+
+  // 尖刺体 — 42-56（A7+ 44-60），开局 3 荆棘
+  {
+    id: 'spiker',
+    name: '尖刺体',
+    acts: [3],
+    maxHp: [42, 56],
+    hpRange: [44, 60],
+    color: '#8a6a4a',
+    aiType: 'random',
+    startBuffs: { thorns: 3 },
+    moves: [
+      {
+        id: 'attack',
+        name: '攻击',
+        intent: { type: 'attack', damage: 7, description: '造成 7 点伤害。' },
+      },
+      {
+        id: 'buff_thorns',
+        name: '增生尖刺',
+        intent: { type: 'buff', thorns: 2, description: '获得 2 层荆棘。' },
+      },
+    ],
+  },
+
+  // ============================================================
+  // Act 3 — 精英
+  // ============================================================
+
+  // 巨首 — 500（A9+ 520）。前 4 回合随机，之后固定「时候到了」且伤害递增。
+  {
+    id: 'giant_head',
+    name: '巨首',
+    acts: [3],
+    maxHp: [500, 500],
+    hpRange: [520, 520],
+    color: '#9a9a8a',
+    isElite: true,
+    aiType: 'custom',
+    customAi: 'giant_head',
+    moves: [
+      {
+        id: 'count',
+        name: '计数',
+        intent: { type: 'attack', damage: 13, description: '造成 13 点伤害。' },
+      },
+      {
+        id: 'glare',
+        name: '凝视',
+        intent: { type: 'debuff', weak: 1, description: '给予 1 层虚弱。' },
+      },
+      {
+        id: 'it_is_time',
+        name: '时候到了',
+        intent: { type: 'attack', damage: 30, description: '造成 30 点伤害（每次使用 +5，上限 60）。' },
+        custom: 'giant_head_it_is_time',
+      },
+    ],
+  },
+
+  // 复仇女神 — 185（A9+ 200）。隔回合无形（未实现）。
+  {
+    id: 'nemesis',
+    name: '复仇女神',
+    acts: [3],
+    maxHp: [185, 185],
+    hpRange: [200, 200],
+    color: '#8a5a8a',
+    isElite: true,
+    aiType: 'custom',
+    customAi: 'nemesis',
+    moves: [
+      {
+        id: 'tri_attack',
+        name: '三重攻击',
+        intent: { type: 'attack', damage: 6, hits: 3, multiplier: 3, description: '造成 6×3 伤害。' },
+      },
+      {
+        id: 'tri_burn',
+        name: '三重燃烧',
+        intent: { type: 'debuff', description: '将 3 张「燃烧」洗入弃牌堆。' },
+        custom: 'nemesis_tri_burn',
+      },
+      {
+        id: 'scythe',
+        name: '镰刀',
+        intent: { type: 'attack', damage: 45, description: '造成 45 点伤害。' },
+      },
+    ],
+  },
+
+  // 爬虫法师 — 180-190（A9+ 190-200）
+  {
+    id: 'reptomancer',
+    name: '爬虫法师',
+    acts: [3],
+    maxHp: [180, 190],
+    hpRange: [190, 200],
+    color: '#5a8a6a',
+    isElite: true,
+    aiType: 'custom',
+    customAi: 'reptomancer',
+    firstMove: 'spawn_dagger',
+    moves: [
+      {
+        id: 'spawn_dagger',
+        name: '召唤匕首',
+        intent: { type: 'unknown', description: '召唤 1 个匕首（场上上限 4）。' },
+        custom: 'reptomancer_spawn_dagger',
+      },
+      {
+        id: 'big_bite',
+        name: '巨咬',
+        intent: { type: 'attack', damage: 30, description: '造成 30 点伤害。' },
+      },
+      {
+        id: 'snake_strike',
+        name: '蛇击',
+        intent: { type: 'debuff_attack', damage: 13, hits: 2, multiplier: 2, weak: 1, description: '造成 13×2 伤害并给予 1 层虚弱。' },
+      },
+    ],
+  },
+
+  // 匕首 — 20-25，仅由爬虫法师召唤；固定 创伤→爆炸
+  {
+    id: 'dagger',
+    name: '匕首',
+    acts: [],
+    maxHp: [20, 25],
+    color: '#a8a8a8',
+    aiType: 'pattern',
+    movePattern: ['wound', 'explode'],
+    moves: [
+      {
+        id: 'wound',
+        name: '创伤',
+        intent: { type: 'debuff_attack', damage: 9, description: '造成 9 点伤害，将 1 张「伤口」洗入弃牌堆。' },
+        custom: 'dagger_wound',
+      },
+      {
+        id: 'explode',
+        name: '爆炸',
+        intent: { type: 'attack', damage: 25, description: '造成 25 点伤害并自毁。' },
+        custom: 'enemy_self_destruct',
+      },
+    ],
+  },
+
+  // ============================================================
+  // Act 3 — Boss
+  // ============================================================
+
+  // 觉醒者 — 300（A9+ 320）。一阶段死亡后满血复活进入二阶段（重生）。
+  {
+    id: 'awakened_one',
+    name: '觉醒者',
+    acts: [3],
+    maxHp: [300, 300],
+    hpRange: [320, 320],
+    color: '#6a4a8a',
+    isBoss: true,
+    aiType: 'custom',
+    customAi: 'awakened_one',
+    firstMove: 'slash',
+    startBuffs: { regen: 10 },
+    moves: [
+      {
+        id: 'slash',
+        name: '斩击',
+        intent: { type: 'attack', damage: 20, description: '造成 20 点伤害。' },
+      },
+      {
+        id: 'soul_strike',
+        name: '灵魂打击',
+        intent: { type: 'attack', damage: 6, hits: 4, multiplier: 4, description: '造成 6×4 伤害。' },
+      },
+      {
+        id: 'rebirth',
+        name: '重生',
+        intent: { type: 'unknown', description: '回满生命并清除所有负面状态，进入第二阶段。' },
+        custom: 'awakened_one_rebirth',
+      },
+      {
+        id: 'dark_echo',
+        name: '黑暗回响',
+        intent: { type: 'attack', damage: 40, description: '造成 40 点伤害。' },
+      },
+      {
+        id: 'sludge',
+        name: '淤泥',
+        intent: { type: 'debuff_attack', damage: 18, description: '造成 18 点伤害，将 1 张「虚空」洗入抽牌堆。' },
+        custom: 'awakened_one_sludge',
+      },
+      {
+        id: 'tackle',
+        name: '冲击',
+        intent: { type: 'attack', damage: 10, hits: 3, multiplier: 3, description: '造成 10×3 伤害。' },
+      },
+    ],
+  },
+
+  // 时间吞噬者 — 456（A9+ 480）。时空扭曲（每 12 张牌结束你的回合）未实现。
+  {
+    id: 'time_eater',
+    name: '时间吞噬者',
+    acts: [3],
+    maxHp: [456, 456],
+    hpRange: [480, 480],
+    color: '#c8b060',
+    isBoss: true,
+    aiType: 'custom',
+    customAi: 'time_eater',
+    moves: [
+      {
+        id: 'reverberate',
+        name: '回响',
+        intent: { type: 'attack', damage: 7, hits: 3, multiplier: 3, description: '造成 7×3 伤害。' },
+      },
+      {
+        id: 'head_slam',
+        name: '头槌',
+        intent: { type: 'attack', damage: 26, description: '造成 26 点伤害并施加减抽牌（未实现）。' },
+        custom: 'time_eater_head_slam',
+      },
+      {
+        id: 'ripple',
+        name: '波纹',
+        intent: { type: 'defend_debuff', block: 20, vulnerable: 1, weak: 1, description: '获得 20 点格挡，给予 1 层易伤和 1 层虚弱。' },
+      },
+      {
+        id: 'haste',
+        name: '加速',
+        intent: { type: 'buff', description: '清除自身负面状态并回复至 50% 生命（每场限一次）。' },
+        custom: 'time_eater_haste',
+      },
+    ],
+  },
+
+  // 多努 — 250（A9+ 265），与德卡同时出现（bossParty）
+  {
+    id: 'donu',
+    name: '多努',
+    acts: [3],
+    maxHp: [250, 250],
+    hpRange: [265, 265],
+    color: '#d09030',
+    isBoss: true,
+    bossParty: ['deca'],
+    aiType: 'pattern',
+    movePattern: ['circle_of_power', 'beam'],
+    startBuffs: { artifact: 2 },
+    moves: [
+      {
+        id: 'circle_of_power',
+        name: '力量之环',
+        intent: { type: 'buff', description: '所有敌人获得 3 点力量。' },
+        custom: 'donu_circle_of_power',
+      },
+      {
+        id: 'beam',
+        name: '光束',
+        intent: { type: 'attack', damage: 10, hits: 2, multiplier: 2, description: '造成 10×2 伤害。' },
+      },
+    ],
+  },
+
+  // 德卡 — 250（A9+ 265）。acts 为空：只能由多努的 bossParty 带出，不单独进 BOSS 池。
+  {
+    id: 'deca',
+    name: '德卡',
+    acts: [],
+    maxHp: [250, 250],
+    hpRange: [265, 265],
+    color: '#90a0d0',
+    aiType: 'pattern',
+    movePattern: ['beam', 'square_of_protection'],
+    startBuffs: { artifact: 2 },
+    moves: [
+      {
+        id: 'beam',
+        name: '光束',
+        intent: { type: 'debuff_attack', damage: 10, hits: 2, multiplier: 2, description: '造成 10×2 伤害，将 2 张「茫然」洗入弃牌堆。' },
+        custom: 'deca_beam',
+      },
+      {
+        id: 'square_of_protection',
+        name: '守护之方',
+        intent: { type: 'defend', description: '所有敌人获得 16 点格挡。' },
+        custom: 'deca_square_of_protection',
+      },
+    ],
+  },
+];

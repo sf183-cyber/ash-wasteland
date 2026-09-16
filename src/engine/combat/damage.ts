@@ -1,0 +1,247 @@
+import type { CombatState, EnemyInstance, BuffStack, LogEntry } from '../../types';
+import { getBuff, hasBuff } from './buffs';
+import { hasRelic, dispatchOnTakeDamageRelics } from '../relics';
+
+// ============================================================
+// 伤害与格挡计算
+// StS 规则：
+//   - 易伤 (vulnerable): 受到攻击伤害 +50%（向下取整）
+//   - 虚弱 (weak): 造成攻击伤害 -25%（向下取整）
+//   - 沉重 (frail): 卡牌格挡 -25%（向下取整）
+//   - 力量 (strength): 攻击伤害 +N
+//   - 敏捷 (dexterity): 卡牌格挡 +N
+//   - 集中 (focus): 能量球被动/引发 +N
+//   - 工件 (artifact): 抵消下一次 debuff（-1 层）
+//   - 缓冲 (buffer): 抵消下一次伤害（-1 层）
+//   - 无形 (intangible): 任何伤害降为 1
+// ============================================================
+
+// 计算玩家对敌人造成的攻击伤害（单次命中）
+export function calcPlayerAttackDamage(
+  baseDamage: number,
+  playerBuffs: BuffStack[],
+  enemy: EnemyInstance,
+  options: { strengthMultiplier?: number; ignoreWeak?: boolean } = {}
+): number {
+  let dmg = baseDamage;
+
+  // 力量加成（Heavy Blade 等有倍率）
+  const strength = getBuff(playerBuffs, 'strength');
+  const strMult = options.strengthMultiplier ?? 1;
+  dmg += strength * strMult;
+
+  // 虚弱（攻击者虚弱）
+  if (!options.ignoreWeak && hasBuff(playerBuffs, 'weak')) {
+    dmg = Math.floor(dmg * 0.75);
+  }
+
+  // 易伤（目标易伤）
+  if (hasBuff(enemy.buffs, 'vulnerable')) {
+    dmg = Math.floor(dmg * 1.5);
+  }
+
+  // locked_on (缺陷): 受能量球伤害 +50% —— 仅对能量球，对一般攻击不生效
+  // 这里不处理
+
+  dmg = Math.max(0, dmg);
+
+  // ---- 遗物加成（由遗物层在战斗开始时以 buff 形式挂上） ----
+  // 打击假人：攻击牌额外造成 3 点伤害
+  const strikeDummy = getBuff(playerBuffs, 'strike_dummy_dmg');
+  if (strikeDummy > 0) dmg += strikeDummy;
+
+  // 靴子：未格挡攻击伤害 ≤4 时提升到 5
+  const bootMin = getBuff(playerBuffs, 'the_boot_min_dmg');
+  if (bootMin > 0) {
+    const unblocked = Math.max(0, dmg - enemy.block);
+    if (unblocked > 0 && unblocked < bootMin) {
+      dmg += bootMin - unblocked;
+    }
+  }
+
+  return Math.max(0, dmg);
+}
+
+// 计算敌人对玩家造成的攻击伤害（单次命中）
+export function calcEnemyAttackDamage(
+  baseDamage: number,
+  enemy: EnemyInstance,
+  playerBuffs: BuffStack[]
+): number {
+  let dmg = baseDamage;
+
+  // 敌人力量
+  const strength = getBuff(enemy.buffs, 'strength');
+  dmg += strength;
+
+  // 敌人虚弱
+  if (hasBuff(enemy.buffs, 'weak')) {
+    dmg = Math.floor(dmg * 0.75);
+  }
+
+  // 玩家易伤
+  if (hasBuff(playerBuffs, 'vulnerable')) {
+    dmg = Math.floor(dmg * 1.5);
+  }
+
+  return Math.max(0, dmg);
+}
+
+// 计算玩家卡牌格挡
+export function calcPlayerBlock(baseBlock: number, playerBuffs: BuffStack[]): number {
+  let block = baseBlock;
+
+  // 敏捷
+  const dex = getBuff(playerBuffs, 'dexterity');
+  block += dex;
+
+  // 沉重
+  if (hasBuff(playerBuffs, 'frail')) {
+    block = Math.floor(block * 0.75);
+  }
+
+  // no_block (如 Void 状态)
+  if (hasBuff(playerBuffs, 'no_block')) {
+    block = 0;
+  }
+
+  return Math.max(0, block);
+}
+
+// ============================================================
+// 实际伤害结算
+// ============================================================
+
+// 对敌人造成伤害（先扣格挡，再扣血）
+// 处理 intangible、buffer、artifact（artifact 不抵消伤害，只抵消 debuff）
+export function dealDamageToEnemy(
+  enemy: EnemyInstance,
+  rawDamage: number,
+  options: { bypassBlock?: boolean } = {}
+): { enemy: EnemyInstance; dealt: number; killed: boolean } {
+  if (enemy.isDead) return { enemy, dealt: 0, killed: false };
+
+  let dmg = rawDamage;
+
+  // 无形（敌人）：伤害降为 1
+  if (hasBuff(enemy.buffs, 'intangible')) {
+    dmg = 1;
+  }
+
+  // 工件：不抵消伤害，只抵消 debuff
+
+  // 扣格挡
+  if (!options.bypassBlock) {
+    const blocked = Math.min(enemy.block, dmg);
+    enemy = { ...enemy, block: enemy.block - blocked };
+    dmg -= blocked;
+  }
+
+  enemy = { ...enemy, currentHp: enemy.currentHp - dmg };
+  const killed = enemy.currentHp <= 0;
+
+  return { enemy, dealt: rawDamage, killed };
+}
+
+// 对玩家造成伤害
+export function dealDamageToPlayer(
+  state: CombatState,
+  rawDamage: number,
+  source: 'enemy' | 'other' = 'enemy'
+): { state: CombatState; dealt: number } {
+  if (state.playerHp <= 0) return { state, dealt: 0 };
+
+  let dmg = rawDamage;
+
+  // 无形（玩家）
+  if (hasBuff(state.playerBuffs, 'intangible_player')) {
+    dmg = 1;
+  }
+
+  // 缓冲：抵消全部伤害一次
+  if (hasBuff(state.playerBuffs, 'buffer')) {
+    state = {
+      ...state,
+      playerBuffs: state.playerBuffs
+        .map(b => b.id === 'buffer' ? { ...b, amount: b.amount - 1 } : b)
+        .filter(b => b.amount > 0),
+    };
+    return { state, dealt: 0 };
+  }
+
+  // 扣格挡
+  const blocked = Math.min(state.playerBlock, dmg);
+  state = { ...state, playerBlock: state.playerBlock - blocked };
+  dmg -= blocked;
+
+  // 鸟居：受到的 5 点或以下的未格挡伤害减少为 1
+  // （伤害管线内部规则，必须在扣血前生效，故留在本文件；判定统一走遗物层）
+  if (dmg > 0 && dmg <= 5 && hasRelic(state.relics, 'torii')) {
+    dmg = 1;
+  }
+
+  // 幽灵瓶：这一击会致死时自动消耗，改为回复 30% 最大生命。
+  // 药水在引擎里只从快照扣除并打标记，玩家身上的那份由 store 同步（见 store 的订阅）。
+  const fairyIdx = state.potions.findIndex(p => p?.id === 'fairy_in_a_bottle');
+  if (dmg > 0 && state.playerHp - dmg <= 0 && fairyIdx >= 0) {
+    const healed = Math.max(1, Math.floor(state.playerMaxHp * 0.3));
+    state = {
+      ...state,
+      playerHp: healed,
+      potions: state.potions.filter((_, i) => i !== fairyIdx),
+      autoPotionUsed: 'fairy_in_a_bottle',
+      combatLog: [
+        ...state.combatLog,
+        { text: `幽灵瓶：从濒死中回复 ${healed} 点生命`, type: 'buff' as const },
+      ].slice(-50),
+    };
+    return { state, dealt: dmg };
+  }
+
+  state = { ...state, playerHp: state.playerHp - dmg };
+
+  // on_take_damage 遗物（百年谜题：本场第一次失去生命时抽 3 张）
+  if (dmg > 0) {
+    const relicLog: LogEntry[] = [];
+    state = dispatchOnTakeDamageRelics(state, dmg, relicLog);
+    if (relicLog.length > 0) {
+      state = { ...state, combatLog: [...state.combatLog, ...relicLog].slice(-50) };
+    }
+  }
+
+  // 统计实际受到的伤害（扣格挡后）
+  if (dmg > 0) {
+    state = { ...state, damageTakenThisCombat: state.damageTakenThisCombat + dmg };
+  }
+
+  // 反伤：荆棘等
+  // 注意：source='enemy' 时触发，'other'（如自伤）不触发
+  if (source === 'enemy') {
+    const thorns = getBuff(state.playerBuffs, 'thorns');
+    if (thorns > 0) {
+      // 反伤需要在调用方处理目标敌人
+      // 这里只标记，实际反伤在战斗循环中处理
+    }
+  }
+
+  // 板甲：受到伤害后 -1 层
+  if (rawDamage > 0 && hasBuff(state.playerBuffs, 'plated_armor')) {
+    state = {
+      ...state,
+      playerBuffs: state.playerBuffs
+        .map(b => b.id === 'plated_armor' ? { ...b, amount: b.amount - 1 } : b)
+        .filter(b => b.amount > 0),
+    };
+  }
+
+  // 返回实际造成的伤害（扣挡格后），用于战斗日志显示
+  // dmg 是扣挡格后实际扣除 HP 的伤害
+  return { state, dealt: dmg };
+}
+
+// ============================================================
+// 集中（focus）影响能量球数值
+// ============================================================
+export function getFocus(state: CombatState): number {
+  return getBuff(state.playerBuffs, 'focus');
+}

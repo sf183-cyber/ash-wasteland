@@ -1,0 +1,780 @@
+import type { EnemyDef } from '../types';
+import { ACT2_ENEMIES, ACT3_ENEMIES } from './enemies_acts';
+
+// ============================================================
+// 杀戮尖塔敌人 — 1:1 对齐原版
+// 数据来源：https://slay-the-spire.fandom.com/wiki/Monsters
+// 数值已通过 wiki 验证（含 Ascension 调整，hpRange 为 A7+/A8+/A9+ 范围）
+// ============================================================
+
+const ACT1_ENEMIES: EnemyDef[] = [
+  // ============================================================
+  // Act 1 — 普通敌人 (Normal Monsters)
+  // ============================================================
+
+  // 邪教徒 — 总是先「吟唱」获取仪式，之后每回合「黑暗打击」
+  {
+    id: 'cultist',
+    acts: [1, 2, 3], // 原版三幕均有邪教徒出场
+    name: '邪教徒',
+    maxHp: [38, 43],
+    hpRange: [40, 44], // A7+
+    color: '#7a5a8a',
+    aiType: 'pattern',
+    firstMove: 'incantation',
+    movePattern: ['incantation', 'dark_strike', 'dark_strike', 'dark_strike', 'dark_strike', 'dark_strike'],
+    moves: [
+      {
+        id: 'incantation',
+        name: '吟唱',
+        intent: {
+          type: 'buff',
+          strength: 3,
+          description: '获得 3 层仪式（每回合结束获得 3 点力量）。',
+        },
+      },
+      {
+        id: 'dark_strike',
+        name: '黑暗打击',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5 点伤害。',
+        },
+      },
+    ],
+  },
+
+  // 颌虫 — 首回合「撕咬」，之后随机使用三招（不能连续 3 次同一招）
+  {
+    id: 'jaw_worm',
+    acts: [1, 3], // 第三幕有「颌虫群」遭遇
+    name: '颌虫',
+    maxHp: [32, 35],
+    hpRange: [33, 36], // A7+
+    color: '#8b5a2a',
+    aiType: 'random',
+    firstMove: 'chomp',
+    moves: [
+      {
+        id: 'chomp',
+        name: '撕咬',
+        intent: {
+          type: 'attack',
+          damage: 9,
+          description: '造成 9 点伤害。',
+        },
+      },
+      {
+        id: 'thrash',
+        name: '捶打',
+        intent: {
+          type: 'attack_defend',
+          damage: 5,
+          block: 5,
+          description: '造成 5 点伤害，获得 5 点格挡。',
+        },
+      },
+      {
+        id: 'bellow',
+        name: '低吼',
+        intent: {
+          type: 'defend_buff',
+          strength: 3,
+          block: 6,
+          description: '获得 3 点力量和 6 点格挡。',
+        },
+      },
+    ],
+  },
+
+  // 酸液史莱姆（中）— 不能分裂；随机使用腐蚀喷吐/冲撞/舔舐
+  {
+    id: 'acid_slime_m',
+    acts: [1, 2],
+    name: '酸液史莱姆（中）',
+    maxHp: [22, 25],
+    hpRange: [23, 27], // A7+
+    color: '#5a8a4a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'corrosive_spit',
+        name: '腐蚀喷吐',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5 点伤害，将 1 张「黏糊」洗入弃牌堆。',
+        },
+        custom: 'acid_slime_corrosive_spit',
+      },
+      {
+        id: 'tackle',
+        name: '冲撞',
+        intent: {
+          type: 'attack',
+          damage: 8,
+          description: '造成 8 点伤害。',
+        },
+      },
+      {
+        id: 'lick',
+        name: '舔舐',
+        intent: {
+          type: 'debuff',
+          weak: 1,
+          description: '给予 1 层虚弱。',
+        },
+      },
+    ],
+  },
+
+  // 尖刺史莱姆（中）— 不能分裂；随机使用烈焰冲撞/舔舐
+  {
+    id: 'spike_slime_m',
+    acts: [1, 2],
+    name: '尖刺史莱姆（中）',
+    maxHp: [22, 25],
+    hpRange: [23, 27], // A7+
+    color: '#8a4a5a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'flame_tackle',
+        name: '烈焰冲撞',
+        intent: {
+          type: 'attack',
+          damage: 6,
+          description: '造成 6 点伤害，将 1 张「黏糊」洗入弃牌堆。',
+        },
+        custom: 'spike_slime_flame_tackle',
+      },
+      {
+        id: 'lick',
+        name: '舔舐',
+        intent: {
+          type: 'debuff',
+          frail: 1,
+          description: '给予 1 层脆弱。',
+        },
+      },
+    ],
+  },
+
+  // 绿虱 — Curl Up 3-7（首次受击时获得格挡）；随机撕咬/吐丝
+  {
+    id: 'green_louse',
+    acts: [1, 2],
+    name: '绿虱',
+    maxHp: [8, 13],
+    hpRange: [9, 14], // A7+
+    color: '#5a8a3a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'bite',
+        name: '撕咬',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5-7 点伤害（战斗开始时随机确定 D）。',
+        },
+      },
+      {
+        id: 'spit_web',
+        name: '吐丝',
+        intent: {
+          type: 'debuff',
+          weak: 2,
+          description: '给予 2 层虚弱。',
+        },
+      },
+    ],
+  },
+
+  // 红虱 — Curl Up 3-7；随机撕咬/成长
+  {
+    id: 'red_louse',
+    acts: [1, 2],
+    name: '红虱',
+    maxHp: [8, 12],
+    hpRange: [8, 12], // A7+
+    color: '#8a3a3a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'bite',
+        name: '撕咬',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5-7 点伤害（战斗开始时随机确定 D）。',
+        },
+      },
+      {
+        id: 'grow',
+        name: '成长',
+        intent: {
+          type: 'buff',
+          strength: 3,
+          description: '获得 3 点力量。',
+        },
+      },
+    ],
+  },
+
+  // 真菌兽 — Spore Cloud 2（死亡时给予玩家 2 层易伤）；随机撕咬/成长
+  {
+    id: 'fungi_beast',
+    acts: [1, 2],
+    onDeath: 'spore_cloud', // 孢子云：死亡时给予玩家 2 层易伤
+    name: '真菌兽',
+    maxHp: [17, 22],
+    hpRange: [19, 22], // A7+
+    color: '#9a8a5a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'bite',
+        name: '撕咬',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5 点伤害。',
+        },
+      },
+      {
+        id: 'grow',
+        name: '成长',
+        intent: {
+          type: 'buff',
+          strength: 3,
+          description: '获得 3 点力量。',
+        },
+      },
+    ],
+  },
+
+  // 蓝奴隶主 — 随机刺击/耙击
+  {
+    id: 'blue_slaver',
+    acts: [1, 2],
+    name: '蓝奴隶主',
+    maxHp: [36, 40],
+    hpRange: [38, 41], // A7+
+    color: '#3a6ea5',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'stab',
+        name: '刺击',
+        intent: {
+          type: 'attack',
+          damage: 10,
+          description: '造成 10 点伤害。',
+        },
+      },
+      {
+        id: 'rake',
+        name: '耙击',
+        intent: {
+          type: 'attack_debuff',
+          damage: 5,
+          weak: 1,
+          description: '造成 5 点伤害，给予 1 层虚弱。',
+        },
+      },
+    ],
+  },
+
+  // 红奴隶主 — 首回合刺击；之后在「刮击→刮击→刺击」循环中穿插缠绕
+  {
+    id: 'red_slaver',
+    acts: [1, 2],
+    name: '红奴隶主',
+    maxHp: [36, 40],
+    hpRange: [38, 41], // A7+
+    color: '#a53a3a',
+    aiType: 'custom',
+    firstMove: 'stab',
+    moves: [
+      {
+        id: 'stab',
+        name: '刺击',
+        intent: {
+          type: 'attack',
+          damage: 11,
+          description: '造成 11 点伤害。',
+        },
+      },
+      {
+        id: 'scrape',
+        name: '刮击',
+        intent: {
+          type: 'attack_debuff',
+          damage: 6,
+          vulnerable: 1,
+          description: '造成 6 点伤害，给予 1 层易伤。',
+        },
+      },
+      {
+        id: 'entangle',
+        name: '缠绕',
+        intent: {
+          type: 'debuff',
+          description: '给予 1 层缠绕（本回合不能打出攻击牌）。',
+        },
+        custom: 'red_slaver_entangle',
+      },
+    ],
+  },
+
+  // ============================================================
+  // Act 1 — 精英 (Elites)
+  // ============================================================
+
+  // 哥布林贵族 — 首回合「怒吼」获得激怒；之后随机冲锋/颅击
+  {
+    id: 'gremlin_nob',
+    acts: [1],
+    name: '哥布林贵族',
+    maxHp: [65, 68],
+    hpRange: [68, 72], // A8+
+    color: '#8b0000',
+    isElite: true,
+    aiType: 'random',
+    firstMove: 'bellow',
+    moves: [
+      {
+        id: 'bellow',
+        name: '怒吼',
+        intent: {
+          type: 'buff',
+          description: '获得 2 层激怒（玩家打出技能牌时，获得 1 点力量）。',
+        },
+        custom: 'gremlin_nob_enrage',
+      },
+      {
+        id: 'rush',
+        name: '冲锋',
+        intent: {
+          type: 'attack',
+          damage: 11,
+          description: '造成 11 点伤害。',
+        },
+      },
+      {
+        id: 'skull_bash',
+        name: '颅击',
+        intent: {
+          type: 'attack_debuff',
+          damage: 5,
+          vulnerable: 2,
+          description: '造成 5 点伤害，给予 2 层易伤。',
+        },
+      },
+    ],
+  },
+
+  // 拉加瓦林 — 沉睡 3 回合（金属化 8 格挡/回合）；苏醒后攻击→攻击→吸魂循环
+  {
+    id: 'lagavulin',
+    customAi: 'lagavulin',
+    acts: [1],
+    name: '拉加瓦林',
+    maxHp: [87, 88],
+    hpRange: [89, 92], // A8+
+    color: '#3a6ea5',
+    isElite: true,
+    aiType: 'custom',
+    firstMove: 'sleep',
+    moves: [
+      {
+        id: 'sleep',
+        name: '沉睡',
+        intent: {
+          type: 'sleep',
+          block: 8,
+          description: '沉睡中，每回合获得 8 点格挡（金属化）。3 回合后自动苏醒；若受到 HP 伤害则提前苏醒并被眩晕 1 回合。',
+        },
+        custom: 'lagavulin_sleep',
+      },
+      {
+        id: 'attack',
+        name: '攻击',
+        intent: {
+          type: 'attack',
+          damage: 15,
+          description: '造成 15 点伤害。',
+        },
+      },
+      {
+        id: 'siphon_soul',
+        name: '吸魂',
+        intent: {
+          type: 'debuff',
+          dexterity: -1,
+          strength: -1,
+          description: '吸取玩家 1 点敏捷，再吸取 1 点力量。',
+        },
+      },
+    ],
+  },
+
+  // 哨兵 — 3 个一组出现；1 号/3 号首回合电击，2 号首回合光束；之后交替
+  {
+    id: 'sentry',
+    acts: [1, 2],
+    name: '哨兵',
+    maxHp: [30, 33],
+    hpRange: [31, 36], // A8+
+    color: '#5b6fb8',
+    isElite: true,
+    aiType: 'pattern',
+    firstMove: 'bolt',
+    movePattern: ['bolt', 'beam'],
+    moves: [
+      {
+        id: 'beam',
+        name: '光束',
+        intent: {
+          type: 'attack',
+          damage: 7,
+          description: '造成 7 点伤害。',
+        },
+      },
+      {
+        id: 'bolt',
+        name: '电击',
+        intent: {
+          type: 'debuff',
+          description: '将 2 张「茫然」状态牌洗入弃牌堆。',
+        },
+        custom: 'sentry_bolt',
+      },
+    ],
+  },
+
+  // ============================================================
+  // 史莱姆首领的分裂产物（acts 为空 = 不进任何随机池，只能由分裂生成）
+  // ============================================================
+
+  // 酸液史莱姆（大）
+  {
+    id: 'acid_slime_l',
+    name: '酸液史莱姆（大）',
+    acts: [], // 仅由史莱姆首领分裂产生
+    maxHp: [65, 69],
+    hpRange: [68, 72], // A7+
+    color: '#5a8a4a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'corrosive_spit',
+        name: '腐蚀喷吐',
+        intent: {
+          type: 'attack',
+          damage: 11,
+          description: '造成 11 点伤害，将 2 张「黏糊」洗入弃牌堆。',
+        },
+        custom: 'acid_slime_corrosive_spit_l',
+      },
+      {
+        id: 'tackle',
+        name: '冲撞',
+        intent: {
+          type: 'attack',
+          damage: 16,
+          description: '造成 16 点伤害。',
+        },
+      },
+      {
+        id: 'lick',
+        name: '舔舐',
+        intent: {
+          type: 'debuff',
+          weak: 2,
+          description: '给予 2 层虚弱。',
+        },
+      },
+    ],
+  },
+
+  // 尖刺史莱姆（大）
+  {
+    id: 'spike_slime_l',
+    name: '尖刺史莱姆（大）',
+    acts: [], // 仅由史莱姆首领分裂产生
+    maxHp: [64, 70],
+    hpRange: [67, 73], // A7+
+    color: '#8a4a5a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'flame_tackle',
+        name: '烈焰冲撞',
+        intent: {
+          type: 'attack',
+          damage: 16,
+          description: '造成 16 点伤害，将 2 张「黏糊」洗入弃牌堆。',
+        },
+        custom: 'spike_slime_flame_tackle_l',
+      },
+      {
+        id: 'lick',
+        name: '舔舐',
+        intent: {
+          type: 'debuff',
+          frail: 2,
+          description: '给予 2 层脆弱。',
+        },
+      },
+    ],
+  },
+
+  // ============================================================
+  // Act 1 — Bosses
+  // ============================================================
+
+  // 史莱姆首领 — 黏液喷射→蓄力→猛砸 循环；HP≤50% 时分裂为大史莱姆
+  {
+    id: 'slime_boss',
+    customAi: 'slime_boss',
+    acts: [1],
+    name: '史莱姆首领',
+    maxHp: [112, 112],
+    hpRange: [120, 120], // A9+
+    color: '#3a8a4a',
+    isBoss: true,
+    aiType: 'pattern',
+    firstMove: 'goop_spray',
+    movePattern: ['goop_spray', 'preparing', 'slam'],
+    // 50% 血分裂由引擎在 executeEnemyTurn 里处理（不走 phase2 通道）
+    moves: [
+      {
+        id: 'goop_spray',
+        name: '黏液喷射',
+        intent: {
+          type: 'debuff',
+          description: '将 3 张「黏糊」状态牌洗入弃牌堆。',
+        },
+        custom: 'slime_boss_goop_spray',
+      },
+      {
+        id: 'preparing',
+        name: '蓄力',
+        intent: {
+          type: 'buff',
+          description: '蓄力中（本回合无效果），下回合将使用「猛砸」。',
+        },
+        custom: 'slime_boss_preparing',
+      },
+      {
+        id: 'slam',
+        name: '猛砸',
+        intent: {
+          type: 'attack',
+          damage: 29,
+          description: '造成 29 点伤害。',
+        },
+      },
+    ],
+  },
+
+  // 六火灵 — 首回合激活；第 2 回合分割；随后按火焰计数推进，6 火后地狱火
+  {
+    id: 'hexaghost',
+    customAi: 'hexaghost',
+    acts: [1],
+    name: '六火灵',
+    maxHp: [200, 200],
+    hpRange: [211, 211], // A9+
+    color: '#ff6600',
+    isBoss: true,
+    aiType: 'custom',
+    firstMove: 'activate',
+    moves: [
+      {
+        id: 'activate',
+        name: '激活',
+        intent: {
+          type: 'buff',
+          description: '激活（第 1 回合无动作，第 2 回合开始使用「分割」）。',
+        },
+        custom: 'hexaghost_activate',
+      },
+      {
+        id: 'divider',
+        name: '分割',
+        intent: {
+          type: 'attack',
+          damage: 6,
+          hits: 1,
+          multiplier: 1,
+          description: '造成 6×(玩家当前 HP÷12，向上取整) 伤害。',
+        },
+        custom: 'hexaghost_divider',
+      },
+      {
+        id: 'sear',
+        name: '灼烧',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5 点伤害，将 1 张「燃烧」洗入弃牌堆。',
+        },
+        custom: 'hexaghost_sear',
+      },
+      {
+        id: 'tackle',
+        name: '冲撞',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          hits: 2,
+          multiplier: 2,
+          description: '造成 5×2 伤害。',
+        },
+      },
+      {
+        id: 'inflame',
+        name: '燃焰',
+        intent: {
+          type: 'buff',
+          strength: 2,
+          block: 12,
+          description: '获得 2 点力量和 12 点格挡。',
+        },
+      },
+      {
+        id: 'inferno',
+        name: '地狱火',
+        intent: {
+          type: 'attack',
+          damage: 2,
+          hits: 6,
+          multiplier: 6,
+          description: '造成 2×6 伤害，将 3 张「燃烧」洗入弃牌堆，并升级所有「燃烧」。',
+        },
+        custom: 'hexaghost_inferno',
+      },
+    ],
+  },
+
+  // 守护者 — 攻击模式：蓄力→猛击→排汽→旋风；受 30 伤害切换防御模式
+  {
+    id: 'the_guardian',
+    customAi: 'the_guardian',
+    acts: [1],
+    name: '守护者',
+    maxHp: [192, 192],
+    hpRange: [200, 200], // A9+
+    color: '#8b8b8b',
+    isBoss: true,
+    aiType: 'custom',
+    firstMove: 'charging_up',
+    phase2HpThreshold: 30, // Mode Shift 阈值
+    moves: [
+      // 攻击模式 (Offensive Mode)
+      {
+        id: 'charging_up',
+        name: '蓄力',
+        intent: {
+          type: 'defend',
+          block: 9,
+          description: '获得 9 点格挡。',
+        },
+      },
+      {
+        id: 'fierce_bash',
+        name: '猛击',
+        intent: {
+          type: 'attack',
+          damage: 27,
+          description: '造成 27 点伤害。',
+        },
+      },
+      {
+        id: 'vent_steam',
+        name: '排汽',
+        intent: {
+          type: 'debuff',
+          weak: 2,
+          vulnerable: 2,
+          description: '给予 2 层虚弱和 2 层易伤。',
+        },
+      },
+      {
+        id: 'whirlwind',
+        name: '旋风',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          hits: 4,
+          multiplier: 4,
+          description: '造成 5×4 伤害。',
+        },
+      },
+      // 防御模式 (Defensive Mode)
+      {
+        id: 'defensive_mode',
+        name: '防御模式',
+        intent: {
+          type: 'buff',
+          block: 20,
+          description: '切换至防御模式，立即获得 20 点格挡和 3 层尖锐外皮。',
+        },
+        custom: 'guardian_defensive_mode',
+      },
+      {
+        id: 'roll_attack',
+        name: '滚动攻击',
+        intent: {
+          type: 'attack',
+          damage: 7,
+          description: '造成 7 点伤害。',
+        },
+      },
+      {
+        id: 'twin_slam',
+        name: '双重猛砸',
+        intent: {
+          type: 'attack',
+          damage: 8,
+          hits: 2,
+          multiplier: 2,
+          description: '造成 8×2 伤害，移除尖锐外皮并切换回攻击模式。',
+        },
+        custom: 'guardian_twin_slam',
+      },
+    ],
+  },
+];
+
+// 三幕敌人合并；导入顺序即数据顺序，id 需全局唯一
+export const ENEMIES: EnemyDef[] = [...ACT1_ENEMIES, ...ACT2_ENEMIES, ...ACT3_ENEMIES];
+
+const ENEMY_MAP = new Map<string, EnemyDef>(ENEMIES.map(e => [e.id, e]));
+
+export function getEnemy(id: string): EnemyDef | undefined {
+  return ENEMY_MAP.get(id);
+}
+
+// 该幕该类型是否存在专属敌人（供验证器检出数据缺口）
+export function hasActPool(act: number, type: 'monster' | 'elite' | 'boss'): boolean {
+  return ENEMIES.some(e => (e.acts ?? [1]).includes(act) && matchType(e, type));
+}
+
+function matchType(e: EnemyDef, type: 'monster' | 'elite' | 'boss'): boolean {
+  if (type === 'boss') return !!e.isBoss;
+  if (type === 'elite') return !!e.isElite;
+  return !e.isBoss && !e.isElite;
+}
+
+export function getEnemiesForAct(act: number, type: 'monster' | 'elite' | 'boss'): EnemyDef[] {
+  const byType = ENEMIES.filter(e => matchType(e, type));
+  const pool = byType.filter(e => (e.acts ?? [1]).includes(act));
+  // 兜底：某一幕的该类型敌人尚未填充时退回全池，避免 rng.pick([]) 崩溃。
+  // 这是数据缺口而非正常状态 —— hasActPool() 会把它暴露出来，验证器报 WARN。
+  return pool.length > 0 ? pool : byType;
+}

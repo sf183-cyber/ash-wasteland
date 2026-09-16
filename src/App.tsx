@@ -1,0 +1,70 @@
+import { useState } from 'react';
+import { useGame } from './store';
+import { CharacterSelect } from './components/CharacterSelect';
+import { MapScene } from './components/MapScene';
+import { CombatScene } from './components/CombatScene';
+import { RewardScene } from './components/RewardScene';
+import { RestScene } from './components/RestScene';
+import { ShopScene } from './components/ShopScene';
+import { EventScene } from './components/EventScene';
+import { VictoryScene, DefeatScene, BossVictoryScene } from './components/EndScenes';
+import { RelicPickupOverlay } from './components/RelicPickupOverlay';
+import { isSfxEnabled, setSfxEnabled, SFX } from './utils/sfx';
+import { useIsMobile } from './hooks/useIsMobile';
+
+function App() {
+  const phase = useGame(s => s.phase);
+  const [sfxOn, setSfxOn] = useState(isSfxEnabled());
+  const isMobile = useIsMobile();
+
+  const toggleSfx = () => {
+    const next = !sfxOn;
+    setSfxOn(next);
+    setSfxEnabled(next);
+    if (next) SFX.confirm();
+  };
+
+  return (
+    <div
+      className={isMobile ? 'w-screen h-screen overflow-auto' : 'w-screen h-screen overflow-hidden'}
+      style={{
+        // iPhone 刘海/安全区适配
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+      }}
+    >
+      {/* 音效开关 - 右上角（移动端下移避开 HUD） */}
+      <button
+        onClick={toggleSfx}
+        className="fixed z-50 rounded-full bg-black/60 border border-amber-700/50 text-amber-200 hover:bg-amber-900/40 transition-colors flex items-center justify-center"
+        style={{
+          top: isMobile ? 'auto' : 8,
+          bottom: isMobile ? 8 : 'auto',
+          right: 8,
+          width: isMobile ? 44 : 36,
+          height: isMobile ? 44 : 36,
+          fontSize: 18,
+        }}
+        title={sfxOn ? '音效：开（点击关闭）' : '音效：关（点击开启）'}
+      >
+        {sfxOn ? '🔊' : '🔇'}
+      </button>
+
+      {phase === 'character_select' && <CharacterSelect />}
+      {phase === 'map' && <MapScene />}
+      {phase === 'combat' && <CombatScene />}
+      {phase === 'reward' && <RewardScene />}
+      {phase === 'rest' && <RestScene />}
+      {phase === 'shop' && <ShopScene />}
+      {phase === 'event' && <EventScene />}
+      {phase === 'victory' && <VictoryScene />}
+      {phase === 'defeat' && <DefeatScene />}
+      {phase === 'boss_victory' && <BossVictoryScene />}
+
+      {/* 遗物拾取时的选牌面板（星盘/空笼/多莉的镜子/星象仪/小房子），与阶段无关 */}
+      <RelicPickupOverlay />
+    </div>
+  );
+}
+
+export default App;

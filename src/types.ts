@@ -125,7 +125,6 @@ export interface CardInstance extends CardDef {
   upgradeCount: number;       // 多次升级用
   costOverride?: number;      // 本回合临时费用变更
   costThisTurn?: number;      // 本回合费用
-  playedThisCombat?: number;  // 本场战斗打出次数
 }
 
 // -------------------- Buff/Debuff --------------------

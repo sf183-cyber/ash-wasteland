@@ -44,6 +44,21 @@ function eq(area: string, label: string, actual: unknown, expected: unknown) {
   if (actual !== expected) fail(area, `${label}: 期望 ${expected}，实际 ${actual}`);
 }
 
+/**
+ * 轮询等待某个条件成立。
+ * 引擎里「战斗结束 → 切结算界面」与「状态变化 → 落盘」都走 setTimeout（见 constants/anim），
+ * 用固定 sleep 等它，在机器繁忙时会偶发失败（实测 1/26 次）。这里改成轮询 + 超时。
+ */
+async function waitUntil(desc: string, pred: () => boolean, timeoutMs = 5000): Promise<boolean> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (pred()) return true;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  fail('异步等待', `等待「${desc}」超时（${timeoutMs}ms）`);
+  return false;
+}
+
 function makePlayer(charId: any, deckIds?: string[]): PlayerState {
   const ch = getCharacter(charId);
   const ids = deckIds ?? ch.startDeck;
@@ -1149,8 +1164,9 @@ async function checkRunPersistence(): Promise<void> {
   if (!firstNode) { fail(area, '地图没有可前往的起始节点'); return; }
   S.getState().visitNode(firstNode.id);
 
-  // 订阅里的落盘是 400ms 节流，等它触发
-  await new Promise(r => setTimeout(r, 600));
+  // 订阅里的落盘是节流写入（见 ANIM.runSaveThrottleMs），轮询等它出现
+  await waitUntil('跑局存档写入 localStorage', () =>
+    !!(globalThis as any).localStorage?.getItem('sts_run'));
 
   checks++;
   const raw = (globalThis as any).localStorage?.getItem('sts_run');
@@ -1232,7 +1248,16 @@ async function checkRunPersistence(): Promise<void> {
   S.setState({
     combat: { ...cb, animating: true, isPlayerTurn: false, cardSelect: { reason: 'discard', count: 1, allowCancel: true, prompt: 'x', selected: [] } },
   });
-  await new Promise(r => setTimeout(r, 600));
+  await waitUntil('战斗中途状态落盘', () => {
+    const dump = (globalThis as any).localStorage?.getItem('sts_run');
+    if (!dump) return false;
+    try {
+      const parsed = JSON.parse(dump) as { state?: { combat?: { animating?: boolean } } };
+      return parsed.state?.combat?.animating === true;
+    } catch {
+      return false;
+    }
+  });
   S.getState().continueRun();
 
   const c2 = S.getState().combat;
@@ -1507,7 +1532,8 @@ async function winOneCombat(extraRelicId?: string) {
     if (!cur.combat.hand.some(h => h.uid === uid)) break;
     S.getState().playCardFromHand(uid, alive.uid);
   }
-  await new Promise(r => setTimeout(r, 900));
+  // 「击杀 → 战斗结束」中间有 ANIM.postCombatEndMs 的延后，轮询等 phase 变化
+  await waitUntil(`战斗结束（打死 ${uids.length} 个敌人）`, () => S.getState().phase !== 'combat');
   return S.getState();
 }
 
@@ -1708,9 +1734,22 @@ function checkDirectedRelicEffects() {
 // ============================================================
 // 9.4 拾取时（manual_use）遗物的定向断言
 // ============================================================
-function acquireRelicForTest(id: string) {
+/**
+ * 开一局并把随机源固定下来。
+ * startGame 的跑局种子来自 Math.random()，不固定的话「随机获得的遗物」会在不同次运行里
+ * 变成不同东西（例如额外抽到「小房子」会再多给 1 件遗物 + 1 瓶药水），
+ * 断言就会时好时坏。凡是要断言「拾取时随机收益」的测试都走这里开局。
+ */
+function startSeededRun(seed = 20260917) {
   const S = useGame;
   S.getState().startGame('ironclad', 0);
+  S.setState({ rng: new RNG(seed) });
+  return S.getState();
+}
+
+function acquireRelicForTest(id: string) {
+  const S = useGame;
+  startSeededRun();
   S.setState({
     phase: 'reward',
     rewardRelic: getRelic(id)!,
@@ -1806,7 +1845,7 @@ function checkPickupRelics() {
 
   // ---- 李的华夫饼：回复 30 生命 + 5 最大生命 ----
   {
-    S.getState().startGame('ironclad', 0);
+    startSeededRun();
     const base = S.getState().player;
     S.setState({
       phase: 'reward',
@@ -1822,7 +1861,7 @@ function checkPickupRelics() {
 
   // ---- 召唤之铃：+1 遗物 / +1 药水 / +1 诅咒 ----
   {
-    S.getState().startGame('ironclad', 0);
+    startSeededRun();
     const base = S.getState().player;
     S.setState({
       phase: 'reward',
@@ -1831,16 +1870,26 @@ function checkPickupRelics() {
     });
     S.getState().takeRelic();
     const after = S.getState().player;
-    eq(area, '召唤之铃：遗物 +2（自身 + 额外 1 件）', after.relics.length, base.relics.length + 2);
-    eq(area, '召唤之铃：药水 +1', after.potions.length, 1);
-    eq(area, '召唤之铃：牌组 +1 张诅咒', after.deck.length, base.deck.length + 1);
+    // 自身 + 额外 1 件是保证量；额外那件是随机遗物，若它本身也是拾取类（如小房子）
+    // 会再追加遗物/药水，所以这里断言「至少」，并单独确认自身确实加入了。
+    if (after.relics.length < base.relics.length + 2) {
+      fail(area, `召唤之铃：遗物应至少 +2，实测 ${base.relics.length} → ${after.relics.length}`);
+    }
+    if (!after.relics.some(r => r.id === 'calling_bell')) fail(area, '召唤之铃：自身没有加入遗物列表');
+    if (after.potions.length < 1) fail(area, `召唤之铃：应至少 +1 瓶药水，实测 ${after.potions.length}`);
+    const cursesBefore = base.deck.filter(c => c.type === 'curse').length;
+    const cursesAfter = after.deck.filter(c => c.type === 'curse').length;
+    if (cursesAfter < cursesBefore + 1) {
+      fail(area, `召唤之铃：应至少 +1 张诅咒，实测 ${cursesBefore} → ${cursesAfter}`);
+    }
+    checks += 4;
     eq(area, '召唤之铃：加进来的确实是诅咒',
       after.deck[after.deck.length - 1].type, 'curse');
   }
 
   // ---- 小房子：最大生命 +1 / +50 金币 / 药水 / 遗物 / 三选一 ----
   {
-    S.getState().startGame('ironclad', 0);
+    startSeededRun();
     const base = S.getState().player;
     S.setState({
       phase: 'reward',

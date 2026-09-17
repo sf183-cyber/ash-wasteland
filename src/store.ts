@@ -17,7 +17,8 @@ import type {
   EventSelectState,
   RelicPickupState,
 } from './types';
-import { RNG, generateSeed } from './rng';
+import { RNG, generateSeed, seedFromLabel } from './rng';
+import { ANIM } from './constants/anim';
 import { getCharacter } from './data/characters';
 import { getCard, getCardsForCharacter, getColorlessRewardPool, CURSE_CARDS } from './data/cards';
 import { getEnemiesForAct, getEnemy } from './data/enemies';
@@ -41,6 +42,7 @@ import {
 import type { MetaRelicRequest } from './engine/relics';
 import type { RelicFlags } from './engine/relics';
 import { SFX } from './utils/sfx';
+import { getAscensionMods, scaleEventPenalty } from './engine/ascension';
 
 // ============================================================
 // 辅助函数
@@ -308,6 +310,7 @@ function saveRunSnapshot(state: GameStore) {
       state: {
         phase: state.phase,
         seed: state.seed,
+        seedLabel: state.seedLabel,
         act: state.act,
         floor: state.floor,
         map: state.map,
@@ -382,8 +385,29 @@ export function getSavedRunSummary(): SavedRunSummary | null {
   };
 }
 
-// 根据 Act 和节点类型生成敌人
-function spawnEnemies(
+/**
+ * 战斗金币奖励公式（导出以便验证器断言 A2/A3/A13 的削减比例）。
+ * @param roll 基础骰点（10–25）
+ * @param kind 敌人类型，决定额外金币与飞升倍率
+ */
+export function computeCombatGold(roll: number, kind: 'monster' | 'elite' | 'boss', ascension: number): number {
+  const m = getAscensionMods(ascension);
+  const mult = kind === 'boss' ? m.bossGoldMult : kind === 'elite' ? m.eliteGoldMult : m.normalGoldMult;
+  const bonus = kind === 'boss' ? 50 : kind === 'elite' ? 25 : 0;
+  return Math.floor((roll + bonus) * 1.3 * mult);
+}
+
+/**
+ * Boss 战后恢复缺失生命的比例应用（A5：100% → 75%）。
+ * store 在调用前会先结算其它回血（战斗结束遗物、每场 +10% 生命）。
+ */
+export function bossVictoryHeal(hp: number, maxHp: number, ascension: number): number {
+  const missing = Math.max(0, maxHp - hp);
+  return Math.min(maxHp, hp + Math.floor(missing * getAscensionMods(ascension).bossHealMissing));
+}
+
+// 根据 Act 和节点类型生成敌人（导出以便验证器直接断言 A20 双 Boss）
+export function spawnEnemies(
   type: 'monster' | 'elite' | 'boss',
   act: number,
   rng: RNG,
@@ -394,9 +418,18 @@ function spawnEnemies(
     const boss = rng.pick(bosses);
     const party = [createEnemy(boss, ascension, rng)];
     // Boss 战同伴（如多努与德卡）：由 def.bossParty 声明
-    for (const id of boss.bossParty ?? []) {
-      const def = getEnemy(id);
-      if (def) party.push(createEnemy(def, ascension, rng));
+    const pushParty = (b: typeof boss) => {
+      for (const id of b.bossParty ?? []) {
+        const def = getEnemy(id);
+        if (def) party.push(createEnemy(def, ascension, rng));
+      }
+    };
+    pushParty(boss);
+    // A20：第三幕双 Boss
+    if (getAscensionMods(ascension).doubleBoss && act >= 3 && bosses.length > 1) {
+      const second = rng.pick(bosses.filter(b => b.id !== boss.id));
+      party.push(createEnemy(second, ascension, rng));
+      pushParty(second);
     }
     return party;
   }
@@ -415,20 +448,24 @@ function spawnEnemies(
   return enemies;
 }
 
-// 生成卡牌奖励（3 张，按稀有度概率）
-function generateCardRewards(
+// 生成卡牌奖励（3 张，按稀有度概率）——导出以便验证器断言 A12 的升级卡出现率
+export function generateCardRewards(
   charId: CharacterId,
   rng: RNG,
   ascension: number,
-  opts: { prismatic?: boolean } = {}
-): CardDef[] {
+  opts: { prismatic?: boolean; act?: number } = {}
+): CardInstance[] {
   // 棱柱碎片：卡牌奖励里出现其他角色的卡
   const allChars: CharacterId[] = ['ironclad', 'silent', 'defect', 'watcher'];
   const charCards = (opts.prismatic ? allChars : [charId])
     .flatMap(id => getCardsForCharacter(id))
     .filter(c => c.rarity !== 'basic' && c.rarity !== 'special');
-  const rewards: CardDef[] = [];
-  const rareChance = 0.12 + (ascension >= 6 ? -0.04 : 0); // A6+ 稀有率降低
+  const rewards: CardInstance[] = [];
+  const asc = getAscensionMods(ascension, charId);
+  // 稀有率不随飞升变化（A1–A20 里没有这一条；A6 是「开局损失 10% 生命」）
+  const rareChance = 0.12;
+  // 原版：第二、三幕的卡牌奖励有约 12.5% 概率直接是升级版；A12 让该概率减半
+  const upgradedChance = ((opts.act ?? 1) >= 2 ? 0.125 : 0) * asc.upgradedCardRateMult;
 
   for (let i = 0; i < 3; i++) {
     // 12% 稀有，38% 罕见，50% 普通
@@ -443,7 +480,13 @@ function generateCardRewards(
     }
     if (pool.length === 0) pool = charCards;
     if (pool.length > 0) {
-      rewards.push(rng.pick(pool));
+      const def = rng.pick(pool);
+      const isUpgraded = upgradedChance > 0 && rng.next() < upgradedChance;
+      rewards.push({
+        ...cardDefToInstance(def),
+        upgraded: isUpgraded,
+        upgradeCount: isUpgraded ? 1 : 0,
+      });
     }
   }
   return rewards;
@@ -464,8 +507,10 @@ function rollTreasureReward(
 
 // 生成商店
 // flags 来自遗物层：membership_card 让卡牌与药水便宜 20%，smiling_mask 把移除价固定为 50
-function generateShop(rng: RNG, charId: CharacterId, flags?: RelicFlags): ShopState {
-  const discount = flags?.shopDiscount ?? 1;
+// 导出以便验证器断言 A16 的价格倍率
+export function generateShop(rng: RNG, charId: CharacterId, flags?: RelicFlags, ascension = 0): ShopState {
+  // A16：商店价格 +10%（与遗物折扣相乘）
+  const discount = (flags?.shopDiscount ?? 1) * getAscensionMods(ascension, charId).shopPriceMult;
   const applyDiscount = (n: number) => Math.max(1, Math.round(n * discount));
   const charCards = getCardsForCharacter(charId).filter(c =>
     c.rarity !== 'basic' && c.rarity !== 'special'
@@ -502,13 +547,14 @@ function generateShop(rng: RNG, charId: CharacterId, flags?: RelicFlags): ShopSt
     const pool = availableRelics.filter(r => !relics.some(ar => ar.id === r.id));
     if (pool.length > 0) relics.push(rng.pick(pool));
   }
+  // A16「商店价格 +10%」作用于全店商品（原版是对整个商店生效，不只卡牌）
   const relicPrices = relics.map(r => {
     switch (r.rarity) {
-      case 'common': return 65 + rng.int(0, 15);
-      case 'uncommon': return 95 + rng.int(0, 25);
-      case 'rare': return 165 + rng.int(0, 35);
-      case 'shop': return 100 + rng.int(0, 50);
-      default: return 100;
+      case 'common': return applyDiscount(65 + rng.int(0, 15));
+      case 'uncommon': return applyDiscount(95 + rng.int(0, 25));
+      case 'rare': return applyDiscount(165 + rng.int(0, 35));
+      case 'shop': return applyDiscount(100 + rng.int(0, 50));
+      default: return applyDiscount(100);
     }
   });
 
@@ -534,10 +580,10 @@ function generateShop(rng: RNG, charId: CharacterId, flags?: RelicFlags): ShopSt
     relicPrices,
     potions,
     potionPrices,
-    // 笑脸面具：移除卡牌服务始终 50 金币
+    // 笑脸面具：移除卡牌服务固定 50 金币（不随 A16 变动）；否则基础价同样吃商店倍率
     removeCardPrice: flags?.removeCostFixed && flags.removeCostFixed > 0
       ? flags.removeCostFixed
-      : 75,
+      : applyDiscount(75),
     removeCardUsed: false,
   };
 }
@@ -553,7 +599,7 @@ interface GameStore extends GameState {
   /** 存档摘要（角色选择页展示用） */
   savedRunSummary: SavedRunSummary | null;
   // 游戏流程
-  startGame: (characterId: CharacterId, ascension?: number) => void;
+  startGame: (characterId: CharacterId, ascension?: number, seedLabel?: string) => void;
   /** 从 localStorage 恢复上一次未完成的跑局 */
   continueRun: () => void;
   /** 丢弃存档 */
@@ -575,7 +621,7 @@ interface GameStore extends GameState {
   confirmCardSelect: () => void;
   cancelCardSelect: () => void;
   // 奖励
-  chooseRewardCard: (card: CardDef | null) => void;
+  chooseRewardCard: (card: CardInstance | null) => void;
   takeRelic: () => void;
   takeGold: () => void;
   takePotion: () => void;
@@ -610,6 +656,7 @@ interface GameStore extends GameState {
 export const useGame = create<GameStore>((set, get) => ({
   phase: 'character_select',
   seed: 0,
+  seedLabel: '',
   act: 1,
   floor: 0,
   map: { nodes: [], act: 1, currentNodeId: null, bossId: null },
@@ -656,35 +703,51 @@ export const useGame = create<GameStore>((set, get) => ({
   // 游戏流程
   // ============================================================
 
-  startGame: (characterId, ascension = 0) => {
-    const seed = generateSeed();
+  startGame: (characterId, ascension = 0, seedInput) => {
+    // 原版「Set Seed」：玩家填了种子就用它（同一字符串 → 同一局），否则随机
+    const seedLabel = (seedInput ?? '').trim();
+    const seed = seedLabel ? seedFromLabel(seedLabel) : generateSeed();
+    const shownSeed = seedLabel || String(seed);
     const rng = new RNG(seed);
     const charDef = getCharacter(characterId);
+    const asc = getAscensionMods(ascension, characterId);
 
-    const deck: CardInstance[] = charDef.startDeck
+    let deck: CardInstance[] = charDef.startDeck
       .map(id => getCard(id))
       .filter((def): def is CardDef => def !== undefined)
       .map(cardDefToInstance);
 
+    // A10：开局带一张「飞升之祸」
+    if (asc.startCurse) {
+      const curse = getCard(asc.startCurse);
+      if (curse) deck = [...deck, cardDefToInstance(curse)];
+    }
+
     const startRelicDef = getRelic(charDef.startRelic)!;
     const startRelic = relicDefToInstance(startRelicDef);
 
+    // A14：最大生命惩罚；A6：开局损失 10% 生命（先扣上限再按比例扣当前）
+    const maxHp = Math.max(1, charDef.maxHp - asc.maxHpPenalty);
+    const hp = Math.max(1, Math.floor(maxHp * (1 - asc.startHpLossPercent)));
+
     const player: PlayerState = {
       character: characterId,
-      hp: charDef.maxHp,
-      maxHp: charDef.maxHp,
+      hp,
+      maxHp,
       gold: charDef.startGold,
       deck,
       relics: [startRelic],
       potions: [],
-      potionSlots: 3,
+      potionSlots: asc.potionSlots,   // A11：药水槽 -1
     };
 
-    const map = generateMap(seed, 1);
+    // A1：精英出现更频繁
+    const map = generateMap(seed, 1, { eliteChanceMultiplier: asc.eliteChanceMultiplier });
 
     set({
       phase: 'map',
       seed,
+      seedLabel: shownSeed,
       act: 1,
       floor: 0,
       map,
@@ -701,6 +764,12 @@ export const useGame = create<GameStore>((set, get) => ({
       eventSelect: null,
       eventResult: null,
       shopState: null,
+      // 跨局不该残留的状态：否则上一局的遗物拾取面板 / 捕梦网选牌 / 战斗结算提示会带进新局
+      pendingRelicPickup: null,
+      restCardChoices: [],
+      lastCombatResult: null,
+      lastCombatStats: null,
+      actingEnemyUid: null,
       pickedRewards: {
         cardTaken: false,
         relicTaken: false,
@@ -792,7 +861,7 @@ export const useGame = create<GameStore>((set, get) => ({
         break;
       }
       case 'shop': {
-        const shop = generateShop(state.rng, state.player.character, computeRelicFlags(state.player.relics));
+        const shop = generateShop(state.rng, state.player.character, computeRelicFlags(state.player.relics), state.ascension);
         // 进入商店时的遗物（餐券：回复 15 点生命）
         const shopOut = dispatchMetaRelics(get().player, 'on_enter_shop');
         set({ map: newMap, phase: 'shop', shopState: shop, player: shopOut.player });
@@ -864,20 +933,28 @@ export const useGame = create<GameStore>((set, get) => ({
     const state = get();
     const nextAct = state.act + 1;
     if (nextAct > 3) {
-      // 通关
+      // 通关：解锁该角色的下一级飞升（原版规则：击败第三幕 Boss 即解锁下一级）
+      const curAsc = state.meta.ascension?.[state.player.character] ?? 0;
       const meta = {
         ...state.meta,
         totalWins: state.meta.totalWins + 1,
         highestFloor: Math.max(state.meta.highestFloor, state.floor),
         bestScore: Math.max(state.meta.bestScore, state.score + 1000),
+        ascension: {
+          ...state.meta.ascension,
+          [state.player.character]: Math.min(20, Math.max(curAsc, state.ascension) + 1),
+        },
       };
       saveMeta(meta);
       set({ phase: 'victory', meta, score: state.score + 1000 });
       return;
     }
 
+    const ascMods = getAscensionMods(state.ascension, state.player.character);
     const map = generateMap(state.seed, nextAct, {
-      eliteChanceMultiplier: computeRelicFlags(state.player.relics).eliteChanceMultiplier,
+      // A1 的精英倍率与遗物倍率相乘
+      eliteChanceMultiplier:
+        computeRelicFlags(state.player.relics).eliteChanceMultiplier * ascMods.eliteChanceMultiplier,
     });
     set({
       act: nextAct,
@@ -940,7 +1017,7 @@ export const useGame = create<GameStore>((set, get) => ({
 
     const result = isCombatOver(newCombat);
     if (result) {
-      setTimeout(() => handleCombatEnd(result, get, set), 500);
+      setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
     }
   },
 
@@ -978,7 +1055,7 @@ export const useGame = create<GameStore>((set, get) => ({
         set({ actingEnemyUid: enemy.uid, playerHitFlash: false });
 
         // 短暂延迟，让玩家看到高亮
-        await delay(450);
+        await delay(ANIM.enemyActionLeadMs);
 
         // 执行该敌人行动
         const curState = get().combat;
@@ -994,14 +1071,14 @@ export const useGame = create<GameStore>((set, get) => ({
         }
 
         // 行动后延迟，让玩家看到受击效果
-        await delay(600);
+        await delay(ANIM.enemyActionRecoverMs);
         set({ playerHitFlash: false });
 
         // 检查战斗是否结束
         const midResult = isCombatOver(combat);
         if (midResult) {
           set({ actingEnemyUid: null, combat: { ...combat, animating: false } });
-          setTimeout(() => handleCombatEnd(midResult, get, set), 500);
+          setTimeout(() => handleCombatEnd(midResult, get, set), ANIM.postCombatEndMs);
           return;
         }
       }
@@ -1015,7 +1092,7 @@ export const useGame = create<GameStore>((set, get) => ({
 
       const result = isCombatOver(combat);
       if (result) {
-        setTimeout(() => handleCombatEnd(result, get, set), 500);
+        setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
       }
     })();
   },
@@ -1097,7 +1174,7 @@ export const useGame = create<GameStore>((set, get) => ({
     // 药水也可能造成击杀（伤害/中毒），必须检查战斗是否结束
     const result = isCombatOver(combat);
     if (result) {
-      setTimeout(() => handleCombatEnd(result, get, set), 500);
+      setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
     }
   },
 
@@ -1221,7 +1298,7 @@ export const useGame = create<GameStore>((set, get) => ({
 
     const result = isCombatOver(newCombat);
     if (result) {
-      setTimeout(() => handleCombatEnd(result, get, set), 500);
+      setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
     }
   },
 
@@ -1247,9 +1324,11 @@ export const useGame = create<GameStore>((set, get) => ({
   chooseRewardCard: (card) => {
     const state = get();
     if (card) {
+      // 奖励卡本身已是 CardInstance：保留它的 upgraded 标记（A12 的升级卡）与 uid
+      const inst: CardInstance = { ...card, uid: card.uid || nextCardUid() };
       const player = {
         ...state.player,
-        deck: [...state.player.deck, maybeUpgradeOnAdd(cardDefToInstance(card), state.player.relics)],
+        deck: [...state.player.deck, maybeUpgradeOnAdd(inst, state.player.relics)],
       };
       set({ player, pickedRewards: { ...state.pickedRewards, cardTaken: true } });
       SFX.confirm();
@@ -1355,7 +1434,7 @@ export const useGame = create<GameStore>((set, get) => ({
     if (computeRelicFlags(state.player.relics).noRest) return;
     if (!hasRelic(state.player.relics, 'dream_catcher')) return;
     // 三选一，加入牌组
-    const choices = generateCardRewards(state.player.character, state.rng, state.ascension);
+    const choices = generateCardRewards(state.player.character, state.rng, state.ascension, { act: state.act });
     set({ restCardChoices: choices });
   },
 
@@ -1526,7 +1605,8 @@ export const useGame = create<GameStore>((set, get) => ({
     if (!choice) return;
     if (!meetsEventRequirement(choice, state.player)) return;
 
-    const outcome = choice.outcome;
+    // A15：负面数值加重（A0 时是恒等函数）
+    const outcome = scaleEventPenalty(choice.outcome, state.ascension);
     const log: string[] = [];
     const outcomeOut = applyEventOutcome(outcome, state.player, state.rng, log);
     const relicOut = settleRelicPickups(
@@ -1687,6 +1767,10 @@ function handleCombatEnd(
   let player = { ...state.player };
   if (state.combat) {
     player.hp = state.combat.playerHp;
+    // 被小偷类敌人带走、且没能夺回的金币（敌人在战斗中死亡会自动从 goldStolen 里扣除）
+    if (state.combat.goldStolen > 0) {
+      player.gold = Math.max(0, player.gold - state.combat.goldStolen);
+    }
   }
 
   // 应用战斗结束遗物（如 Burning Blood）与「自我修复」类 buff
@@ -1696,13 +1780,23 @@ function handleCombatEnd(
   const healAmount = Math.floor(player.maxHp * 0.1);
   player.hp = Math.min(player.maxHp, player.hp + healAmount);
 
-  // 金币奖励
-  const goldReward = Math.floor((state.rng.int(10, 25) + (isElite ? 25 : 0) + (isBoss ? 50 : 0)) * 1.3);
+  // A5：Boss 战后额外恢复缺失生命（A0–A4 为 100%，A5+ 降为 75%）
+  if (isBoss) {
+    player.hp = bossVictoryHeal(player.hp, player.maxHp, state.ascension);
+  }
+
+  // 金币奖励（A2/A3/A13 分别削减普通/精英/Boss 的金币掉落 25%）
+  const goldReward = computeCombatGold(
+    state.rng.int(10, 25),
+    isBoss ? 'boss' : isElite ? 'elite' : 'monster',
+    state.ascension,
+  );
   player.gold += goldReward;
 
   // 卡牌奖励
   const rewardCards = generateCardRewards(state.player.character, state.rng, state.ascension, {
     prismatic: hasRelic(state.player.relics, 'prismatic_shard'),
+    act: state.act,
   });
 
   // 遗物奖励（精英/Boss）
@@ -2061,5 +2155,5 @@ useGame.subscribe((state, prev) => {
     runSaveTimer = null;
     const s = useGame.getState();
     if (!isRunOver(s.phase)) saveRunSnapshot(s);
-  }, 400);
+  }, ANIM.runSaveThrottleMs);
 });

@@ -150,7 +150,7 @@ try {
   await page.evaluate(() => {
     const G = window.__game;
     const map = G.getState().map;
-    const start = map.nodes.filter(n => n.y === 14);
+    const start = map.nodes.filter(n => n.y === 15);
     G.getState().visitNode(start[0].id);
   });
   await page.waitForTimeout(500);
@@ -229,7 +229,7 @@ try {
   await page.evaluate(() => {
     const G = window.__game;
     G.getState().startGame('ironclad', 0);
-    const start = G.getState().map.nodes.filter(n => n.y === 14);
+    const start = G.getState().map.nodes.filter(n => n.y === 15);
     G.getState().visitNode(start[0].id);
   });
   await page.waitForTimeout(500);
@@ -340,11 +340,179 @@ try {
     warn('未进入战斗，跳过牌堆查看器 / 药水三选一 / 遗物拾取场景');
   }
 
+  // ---------- 场景 10：飞升等级选择（解锁后出现，开局带上所选等级） ----------
+  await page.evaluate(() => {
+    const G = window.__game;
+    // 默认 meta.ascension 全为 0，选择器不渲染；这里注入「铁甲已解锁 A5」
+    G.setState({
+      meta: { ...G.getState().meta, ascension: { ironclad: 5, silent: 0, defect: 0, watcher: 0 } },
+      phase: 'character_select',
+      combat: null,
+    });
+  });
+  await page.waitForTimeout(300);
+
+  const ascCount = await page.locator('.sts-asc-inc').count();
+  if (ascCount === 0) {
+    fail('飞升：解锁后角色选择页没有出现飞升选择器');
+  } else {
+    const card = page.locator('.sts-char-card').first();
+    await card.locator('.sts-asc-inc').click();
+    await page.waitForTimeout(120);
+    await card.locator('.sts-asc-inc').click();
+    await page.waitForTimeout(200);
+
+    const label = (await card.innerText()).replace(/\s+/g, ' ');
+    if (!/飞升 2/.test(label)) {
+      fail(`飞升：点两次 ▶ 后等级显示异常（${label.slice(0, 90)}）`);
+    }
+    await page.screenshot({ path: path.join(shotDir, '11-ascension-select.png') });
+
+    // 点卡片开局，store 应记录 ascension=2
+    await card.click();
+    await page.waitForTimeout(500);
+    const after = await page.evaluate(() => {
+      const s = window.__game.getState();
+      return { asc: s.ascension, slots: s.player.potionSlots, hp: s.player.hp, maxHp: s.player.maxHp, phase: s.phase };
+    });
+    if (after.asc !== 2) fail(`飞升：开局没有带上所选等级（ascension=${after.asc}）`);
+    if (after.phase === 'character_select') fail('飞升：点卡片没有开始游戏');
+    console.log(`  [飞升] 选择器可用 → 开局 ascension=${after.asc}，药水槽 ${after.slots}，HP ${after.hp}/${after.maxHp}`);
+  }
+
+  // ---------- 场景 11：资料页（统计 / 卡牌图鉴） ----------
+  await page.evaluate(() => {
+    const G = window.__game;
+    G.setState({
+      phase: 'character_select',
+      combat: null,
+      meta: {
+        ...G.getState().meta,
+        totalWins: 3, totalDeaths: 7, highestFloor: 42, bestScore: 1234,
+        ascension: { ironclad: 5, silent: 2, defect: 0, watcher: 1 },
+      },
+    });
+  });
+  await page.waitForTimeout(300);
+
+  {
+    const btn = page.locator('.sts-compendium-btn');
+    if (await btn.count() === 0) {
+      fail('资料页：角色选择页没有「统计 / 卡牌图鉴」入口');
+    } else {
+      await btn.click();
+      await page.waitForTimeout(300);
+
+      // 统计页：注入的数值必须真的展示出来
+      const statsText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+      for (const [label, val] of [['胜利', '3'], ['死亡', '7'], ['最深到达层数', '42'], ['最佳分数', '1234']]) {
+        if (!statsText.includes(label)) fail(`资料页统计：没有「${label}」这一项`);
+        else if (!statsText.includes(val)) fail(`资料页统计：「${label}」没有显示 ${val}（文案：${statsText.slice(0, 120)}）`);
+      }
+      await page.screenshot({ path: path.join(shotDir, '12-compendium-stats.png') });
+
+      // 切到卡牌图鉴
+      await page.locator('.sts-compendium-tab-cards').click();
+      await page.waitForTimeout(300);
+      const cardCount = await page.locator('.sts-compendium-tab-cards').count();
+      if (cardCount === 0) fail('资料页：没有卡牌图鉴分页按钮');
+
+      const allText = await page.locator('body').innerText();
+      const totalMatch = allText.match(/共 (\d+) 张/);
+      if (!totalMatch) fail('资料页图鉴：没有显示卡牌总数');
+      else {
+        const shown = Number(totalMatch[1]);
+        if (shown < 200) fail(`资料页图鉴：只列出 ${shown} 张卡，明显少于卡池规模`);
+        console.log(`  [资料页] 卡牌图鉴列出 ${shown} 张`);
+      }
+
+      // 按类型筛选：选「能力」后总数必须变小，且页面仍渲染出卡牌
+      await page.locator('.sts-filter-type-power').click();
+      await page.waitForTimeout(250);
+      const powerText = await page.locator('body').innerText();
+      const powerMatch = powerText.match(/共 (\d+) 张/);
+      if (!powerMatch) fail('资料页图鉴：筛选后没有显示总数');
+      else if (Number(powerMatch[1]) === Number(totalMatch[1])) {
+        fail('资料页图鉴：按「能力」筛选后总数没有变化');
+      }
+
+      // 搜索框：搜一个必然存在的卡名
+      await page.locator('.sts-filter-type-all').click();
+      await page.waitForTimeout(150);
+      const search = page.locator('input[placeholder="搜索卡名"]');
+      if (await search.count() === 0) fail('资料页图鉴：没有搜索框');
+      else {
+        await search.fill('打击');
+        await page.waitForTimeout(250);
+        const searchText = await page.locator('body').innerText();
+        const m = searchText.match(/共 (\d+) 张/);
+        if (!m) fail('资料页图鉴：搜索后没有显示总数');
+        else if (Number(m[1]) === Number(totalMatch[1])) fail('资料页图鉴：搜索「打击」后总数没有变化');
+        else if (Number(m[1]) === 0) fail('资料页图鉴：搜索「打击」没有任何结果');
+        await page.screenshot({ path: path.join(shotDir, '13-compendium-cards.png') });
+      }
+
+      // 返回主菜单
+      await page.locator('.sts-compendium-close').click();
+      await page.waitForTimeout(300);
+      if (await page.locator('.sts-char-card').count() === 0) {
+        fail('资料页：关闭后没有回到角色选择页');
+      }
+    }
+  }
+
+  // ---------- 场景 12：自定义种子（同一字符串 → 同一张地图） ----------
+  {
+    const seedInput = page.locator('.sts-seed-input');
+    if (await seedInput.count() === 0) {
+      fail('种子：角色选择页没有种子输入框');
+    } else {
+      await seedInput.fill('SPIRE2026');
+      await page.waitForTimeout(150);
+      await page.locator('.sts-char-card').first().click();
+      await page.waitForTimeout(400);
+
+      const first = await page.evaluate(() => {
+        const s = window.__game.getState();
+        return {
+          seed: s.seed,
+          label: s.seedLabel,
+          phase: s.phase,
+          map: s.map.nodes.map(n => `${n.id}:${n.type}`).join(','),
+        };
+      });
+      if (first.label !== 'SPIRE2026') fail(`种子：开局后 seedLabel=${first.label}，期望 SPIRE2026`);
+      if (first.phase !== 'map') fail(`种子：没有进入地图（phase=${first.phase}）`);
+
+      // 地图页顶部应显示种子
+      const mapText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+      if (!mapText.includes('SPIRE2026')) fail('种子：地图页顶部没有显示种子');
+      await page.screenshot({ path: path.join(shotDir, '14-seed-map.png') });
+
+      // 回主页，用同一个种子再开一局：地图必须完全一致
+      await page.evaluate(() => window.__game.getState().goToCharacterSelect());
+      await page.waitForTimeout(250);
+      await page.locator('.sts-seed-input').fill('SPIRE2026');
+      await page.waitForTimeout(150);
+      await page.locator('.sts-char-card').first().click();
+      await page.waitForTimeout(400);
+      const second = await page.evaluate(() => {
+        const s = window.__game.getState();
+        return { seed: s.seed, map: s.map.nodes.map(n => `${n.id}:${n.type}`).join(',') };
+      });
+      if (second.seed !== first.seed) {
+        fail(`种子：同一字符串得到不同数值种子（${first.seed} vs ${second.seed}）`);
+      }
+      if (second.map !== first.map) fail('种子：同一字符串的地图不一致（Seed RNG 不成立）');
+      console.log(`  [种子] SPIRE2026 → ${first.seed}，地图一致（${first.map.split(',').length} 个节点）`);
+    }
+  }
+
   // ---------- 场景 6：刷新后能从存档继续跑局 ----------
   await page.evaluate(() => {
     const G = window.__game;
     G.getState().startGame('defect', 0);
-    const start = G.getState().map.nodes.filter(n => n.y === 14);
+    const start = G.getState().map.nodes.filter(n => n.y === 15);
     G.getState().visitNode(start[0].id);
   });
   await page.waitForTimeout(800);   // 等 400ms 节流落盘
@@ -386,7 +554,7 @@ try {
   fail(`场景验证脚本异常：${e?.message ?? e}`);
 } finally {
   console.log('=== 确定性场景验证 ===');
-  if (findings.length === 0) console.log('  全部通过（事件选牌 / 结果面板 / 选项锁定 / 战斗内选牌 / 键盘操作 / 牌堆查看器 / 药水三选一 / 遗物拾取 / 跑局存档）');
+  if (findings.length === 0) console.log('  全部通过（事件选牌 / 结果面板 / 选项锁定 / 战斗内选牌 / 键盘操作 / 牌堆查看器 / 药水三选一 / 遗物拾取 / 飞升等级选择 / 资料页统计+图鉴 / 自定义种子 / 跑局存档）');
   for (const [l, m] of findings) console.log(`  [${l}] ${m}`);
   await browser.close();
   dev.kill();

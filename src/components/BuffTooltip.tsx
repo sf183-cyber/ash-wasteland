@@ -1,6 +1,7 @@
 // Buff 提示框组件
 // PC端：hover 显示；移动端：tap 显示/隐藏
 import { useState, useRef, useEffect } from 'react';
+import { ANIM } from '../constants/anim';
 import type { BuffId } from '../types';
 import { getBuffInfo } from '../data/buffInfo';
 
@@ -24,7 +25,7 @@ export function BuffTooltip({ buffId, amount, label, color, children }: BuffTool
   };
   const handleMouseLeave = () => {
     setTapToggled(false);
-    timerRef.current = window.setTimeout(() => setShow(false), 100);
+    timerRef.current = window.setTimeout(() => setShow(false), ANIM.buffTooltipHideMs);
   };
   const handleClick = () => {
     // 移动端 tap 切换

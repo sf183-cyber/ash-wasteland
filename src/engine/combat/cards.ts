@@ -676,6 +676,21 @@ export function playCard(
   // 12. 自定义机制
   newState = applyCustomEffects(newState, card, effects, target, xValue, log, rng);
 
+  // 六芒诅咒（神选者）：每打出一张非攻击牌，将 1 张「虚无」洗入抽牌堆
+  if (card.type !== 'attack' && hasBuff(newState.playerBuffs, 'hex')) {
+    const dazed = getCard('dazed');
+    if (dazed) {
+      const inst: CardInstance = { ...dazed, uid: nextCardUid(), upgraded: false, upgradeCount: 0 };
+      const at = rng.int(0, newState.drawPile.length);
+      newState.drawPile = [
+        ...newState.drawPile.slice(0, at),
+        inst,
+        ...newState.drawPile.slice(at),
+      ];
+      log.push({ text: '六芒诅咒：1 张「虚无」洗入抽牌堆', type: 'debuff' });
+    }
+  }
+
   // ----- 卡牌去向 -----
   // 腐化：技能牌打出后同样被消耗（并正常触发消耗相关遗物/buff）
   // 蓝蜡烛：打出诅咒的代价是失去 1 点生命，且不结算其自身效果（见 applyCustomEffects 的守卫）
@@ -833,7 +848,11 @@ export function drawCards(state: CombatState, count: number, log: LogEntry[], rn
     }
     const card = newState.drawPile.pop();
     if (card) {
-      newState.hand = [...newState.hand, card];
+      // 困惑（蛇蜥）：抽到的牌费用随机化为 0-3，抽定后不再变化
+      const drawn = hasBuff(newState.playerBuffs, 'confused') && rng
+        ? { ...card, costThisTurn: rng.int(0, 3) }
+        : card;
+      newState.hand = [...newState.hand, drawn];
       const isJunk = card.type === 'status' || card.type === 'curse';
       // Evolve: 抽到状态/诅咒时多抽 1（仅在本次抽牌循环内额外加 1，不重置 i 避免死循环）
       if (isJunk && hasBuff(newState.playerBuffs, 'evolve')) {

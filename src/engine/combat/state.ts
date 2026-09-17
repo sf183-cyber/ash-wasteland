@@ -30,7 +30,7 @@ export function initCombat(
   player: PlayerState,
   enemies: EnemyInstance[],
   rng: RNG,
-  _ascension: number = 0
+  ascension: number = 0
 ): CombatState {
   const charDef = getCharacter(player.character);
   const maxEnergy = charDef.energyPerTurn;
@@ -74,8 +74,10 @@ export function initCombat(
     damageDealtThisCombat: 0,
     damageTakenThisCombat: 0,
     goldGainedThisCombat: 0,
+    goldStolen: 0,
     retainedHand: [],
     characterId: player.character,
+    ascension: Math.max(0, Math.floor(ascension) || 0),
     drawPerTurnBonus: 0,
     firstTurnDrawBonus: 0,
     pendingRelicDraw: 0,
@@ -227,7 +229,9 @@ export function finishEnemyTurn(state: CombatState, rng: RNG): CombatState {
   // 9. 敌人回合结束：衰减敌人 debuff、选下回合招式
   newState.enemies = newState.enemies.map(e => {
     const decayed = decayEnemyBuffs(e);
-    return pickNextMove(decayed, rng);
+    // 把「场上还有几个同伴」带给 customAi（盾牌小鬼单挑时要改用盾击）
+    const allyCount = newState.enemies.filter(x => !x.isDead && x.uid !== e.uid).length;
+    return pickNextMove({ ...decayed, aiState: { ...decayed.aiState, allyCount } }, rng, newState.ascension);
   });
 
   // 10. 设置敌人意图

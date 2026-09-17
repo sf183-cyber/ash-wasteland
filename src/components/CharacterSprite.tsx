@@ -3,6 +3,7 @@
 // 缺陷机器人：立绘旁显示能量球槽位（最多 maxOrbs 个）
 // 观者：立绘周围显示姿态光环 + 下方诵经计数器
 import { useEffect, useState } from 'react';
+import { ANIM } from '../constants/anim';
 import type { CharacterId, BuffId, BuffStack, Orb, StanceId } from '../types';
 import { getCharacter } from '../data/characters';
 import { getBuffInfo } from '../data/buffInfo';
@@ -87,7 +88,7 @@ export function CharacterSprite({
   useEffect(() => {
     if (shieldEffect && shieldEffect > 0) {
       setShowShield(true);
-      const t = setTimeout(() => setShowShield(false), 700);
+      const t = setTimeout(() => setShowShield(false), ANIM.playerShieldMs);
       return () => clearTimeout(t);
     }
   }, [shieldEffect]);

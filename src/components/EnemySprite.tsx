@@ -1,6 +1,7 @@
 // 敌人站位组件 - 杀戮尖塔原版风格
 // 布局：顶部意图图标 + 立绘（大尺寸） + 下方血条 + buff 图标条
 import { useEffect, useState } from 'react';
+import { ANIM } from '../constants/anim';
 import type { EnemyInstance, BuffId, IntentType } from '../types';
 import { PixelEnemy } from './PixelEnemy';
 import { BuffTooltip } from './BuffTooltip';
@@ -44,7 +45,7 @@ export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, siz
   useEffect(() => {
     if (slashEffect && slashEffect > 0) {
       setShowSlash(true);
-      const t = setTimeout(() => setShowSlash(false), 450);
+      const t = setTimeout(() => setShowSlash(false), ANIM.enemySlashMs);
       return () => clearTimeout(t);
     }
   }, [slashEffect]);

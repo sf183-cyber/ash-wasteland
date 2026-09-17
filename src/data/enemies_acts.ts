@@ -6,10 +6,11 @@ import type { EnemyDef } from '../types';
 // 数值来源：https://slaythespire.wiki.gg/wiki/（?action=raw 逐页核对）
 // HP 为主难度区间，hpRange 为 A7+/A8+/A9+ 区间。
 //
-// 说明：StS 里不少敌人靠专属 Power（Flying / Confused / Malleable / Slow / Life Link /
-// Curiosity / Strength Up / Minion …）工作，本实现尚未建这些 buff 管线，
-// 因此相关招式要么以「近似效果 + 战斗日志标注」处理，要么保留 custom 让引擎打出
-// [未实现] 提示（验证器会把它报成 WARN，属有意暴露而非静默）。
+// 说明：StS 里不少敌人靠专属 Power（Flying / Malleable / Slow / Life Link /
+// Curiosity / Minion …）工作，本实现尚未建这些 buff 管线，
+// 因此相关招式以「近似效果 + 战斗日志标注」处理（不静默）。
+// 注意：数据里任何 custom 都必须在 engine/combat/enemies.ts 的 applyEnemyMoveCustom
+// 里有对应分支，否则会落到 default 分支打出 [未实现] 提示。
 // ============================================================
 
 export const ACT2_ENEMIES: EnemyDef[] = [
@@ -180,7 +181,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 蛇蜥 — 114-120（A7+ 120-125）。困惑（Confused）未实现，仅标注。
+  // 蛇蜥 — 114-120（A7+ 120-125）。困惑（Confused）会随机化手牌费用。
   {
     id: 'snecko',
     name: '蛇蜥',
@@ -195,7 +196,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'perplexing_glare',
         name: '困惑凝视',
-        intent: { type: 'debuff', description: '给予「困惑」（费用随机化，未实现）。' },
+        intent: { type: 'debuff', description: '给予「困惑」：你的手牌与之后抽到的牌费用随机化。' },
         custom: 'snecko_perplexing_glare',
       },
       {
@@ -271,7 +272,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 劫匪 — 48-52（A7+ 50-54）。偷窃（Thievery 15）与逃跑未实现，仅标注。
+  // 劫匪 — 48-52（A7+ 50-54）。抢夺会偷走金币；逃跑时带走，被击杀则夺回。
   {
     id: 'mugger',
     name: '劫匪',
@@ -286,7 +287,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'mug',
         name: '抢夺',
-        intent: { type: 'attack', damage: 10, description: '造成 10 点伤害并窃取金币（偷窃未实现）。' },
+        intent: { type: 'attack', damage: 10, description: '造成 10 点伤害并窃取 15 金币。' },
         custom: 'thief_mug',
       },
       {
@@ -302,7 +303,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'escape',
         name: '逃跑',
-        intent: { type: 'unknown', description: '带着窃取的金币逃离战斗（未实现）。' },
+        intent: { type: 'unknown', description: '带着窃取的金币逃离战斗。' },
         custom: 'thief_escape',
       },
     ],
@@ -444,6 +445,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     acts: [],
     maxHp: [52, 58],
     hpRange: [54, 60],
+    ascTier: 'boss',   // 青铜自动机的召唤物，血量按 Boss 档
     color: '#c8a050',
     aiType: 'custom',
     customAi: 'bronze_orb',
@@ -451,7 +453,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'stasis',
         name: '停滞',
-        intent: { type: 'debuff', description: '夺取你抽牌堆中最高稀有度的一张牌（未实现）。' },
+        intent: { type: 'debuff', description: '夺取你抽牌堆中最高稀有度的一张牌，直到它死亡才归还。' },
         custom: 'bronze_orb_stasis',
       },
       {
@@ -493,7 +495,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'defensive_stance',
         name: '防御姿态',
-        intent: { type: 'defend_buff', block: 15, description: '获得 15 点格挡和 5 层金属化（金属化未实现）。' },
+        intent: { type: 'defend_buff', block: 15, description: '获得 15 点格挡和 5 层金属化。' },
         custom: 'champ_defensive_stance',
       },
       {
@@ -565,6 +567,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     acts: [],
     maxHp: [38, 40],
     hpRange: [40, 45],
+    ascTier: 'boss',   // 收藏家的召唤物，血量按 Boss 档
     color: '#d08040',
     aiType: 'random',
     moves: [
@@ -903,8 +906,7 @@ export const ACT3_ENEMIES: EnemyDef[] = [
       {
         id: 'head_slam',
         name: '头槌',
-        intent: { type: 'attack', damage: 26, description: '造成 26 点伤害并施加减抽牌（未实现）。' },
-        custom: 'time_eater_head_slam',
+        intent: { type: 'attack', damage: 26, description: '造成 26 点伤害。' },
       },
       {
         id: 'ripple',
@@ -955,6 +957,7 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     acts: [],
     maxHp: [250, 250],
     hpRange: [265, 265],
+    ascTier: 'boss',   // 多努的同伴，与 Boss 同档
     color: '#90a0d0',
     aiType: 'pattern',
     movePattern: ['beam', 'square_of_protection'],
@@ -971,6 +974,109 @@ export const ACT3_ENEMIES: EnemyDef[] = [
         name: '守护之方',
         intent: { type: 'defend', description: '所有敌人获得 16 点格挡。' },
         custom: 'deca_square_of_protection',
+      },
+    ],
+  },
+
+  // ============================================================
+  // 小鬼 — 小鬼头目「集结」的召唤物（acts: [] → 不进随机池）
+  // 数值经 slaythespire.wiki.gg/wiki/Gremlins 核实：
+  //   HP 为 A0 档，hpRange 为 A7+ 档；招式伤害为 A2+ 基准，
+  //   A2 的 +1 加成由 engine/ascension.ts 按类型统一施加（不动数据）
+  // ============================================================
+  {
+    id: 'fat_gremlin',
+    name: '肥仔小鬼',
+    acts: [],
+    maxHp: [13, 17],
+    hpRange: [14, 18],          // A7+
+    color: '#a08a4a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'smash',
+        name: '重击',
+        intent: { type: 'debuff_attack', damage: 4, weak: 1, description: '造成 4 点伤害并施加 1 层虚弱。' },
+      },
+    ],
+  },
+  {
+    id: 'mad_gremlin',
+    name: '疯狂小鬼',
+    acts: [],
+    maxHp: [20, 24],
+    hpRange: [21, 25],          // A7+
+    color: '#b8543a',
+    aiType: 'random',
+    startBuffs: { angry: 1 },   // 原版自带 Angry 1（A17+ 为 2）
+    moves: [
+      {
+        id: 'scratch',
+        name: '抓挠',
+        intent: { type: 'attack', damage: 4, description: '造成 4 点伤害。' },
+      },
+    ],
+  },
+  {
+    id: 'shield_gremlin',
+    name: '盾牌小鬼',
+    acts: [],
+    maxHp: [12, 15],
+    hpRange: [13, 17],          // A7+
+    color: '#7a86a8',
+    aiType: 'custom',
+    customAi: 'shield_gremlin',
+    moves: [
+      {
+        id: 'protect',
+        name: '保护',
+        // 格挡由 custom 结算，这里刻意不写 block：通用防御分支会按 intent.block 加格挡，
+        // 写了就会重复加一次
+        intent: { type: 'defend', description: '随机一名敌人获得 7 点格挡。' },
+        custom: 'shield_gremlin_protect',
+      },
+      {
+        id: 'shield_bash',
+        name: '盾击',
+        intent: { type: 'attack', damage: 6, description: '造成 6 点伤害。' },
+      },
+    ],
+  },
+  {
+    id: 'sneaky_gremlin',
+    name: '狡猾小鬼',
+    acts: [],
+    maxHp: [10, 14],
+    hpRange: [11, 15],          // A7+
+    color: '#3f8a5a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'puncture',
+        name: '穿刺',
+        intent: { type: 'attack', damage: 9, description: '造成 9 点伤害。' },
+      },
+    ],
+  },
+  {
+    id: 'gremlin_wizard',
+    name: '小鬼巫师',
+    acts: [],
+    maxHp: [21, 25],
+    hpRange: [22, 26],          // A7+
+    color: '#7a5ab8',
+    aiType: 'custom',
+    customAi: 'gremlin_wizard',
+    moves: [
+      {
+        id: 'charging',
+        name: '蓄能',
+        intent: { type: 'unknown', description: '蓄积能量（本回合无效果）。' },
+      },
+      {
+        id: 'ultimate_blast',
+        name: '终极爆破',
+        intent: { type: 'attack', damage: 25, description: '造成 25 点伤害。' },
       },
     ],
   },

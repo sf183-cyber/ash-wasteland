@@ -1,16 +1,19 @@
 // ============================================================
-// 杀戮尖塔地图生成 — 忠实原版算法
-// 规则：
-//   - 7 列 × 15 行
-//   - 起点：第 15 行（底部 y=14），3-5 个节点（普通怪物）
-//   - 终点：第 1 行（顶部 y=0），1 个 Boss 节点
-//   - 玩家路径从起点到 Boss 必须连通（从下往上走）
-//   - 第 9 行必为精英前置（无商店、无篝火、无事件，仅精英或怪物）
-//     实际：第 8 行（1-indexed）必为精英——简化为"路径必须经过至少一个精英"
-//   - 路径数 3-5 条
-//   - 每个节点连接 1-2 个下一行节点
-//   - 同行节点之间不相邻（距离 ≥ 1）
-//   - 第 8 行为精英行（player must fight at least one elite per act）
+// 杀戮尖塔地图生成
+//
+// 结构规则经 slaythespire.wiki.gg/wiki/Map_Generation 核实（2026-09-17）：
+//   - 每幕 15 层房间 + 第 16 层 Boss（第 17 层 Boss 宝箱在本实现里走 boss_victory 流程）
+//   - 每层最多 6 个房间（列宽 7，但一层不会放满 7 个）
+//   - 第 1 层：全部为普通战斗（简单池），玩家可任选其一进场
+//   - 第 9 层：全部为宝箱房（保证前半幕至少一个遗物）
+//   - 第 15 层：全部为篝火（Boss 前必有篝火，与路线无关）
+//   - 其余层按权重随机：普通 53% / 精英 8% / 篝火 12% / 商店 5% / 未知 22%
+//     （宝箱不在随机表里 —— 只出现在固定的第 9 层，以及「未知」房与「小箱子」的结果）
+//   - 从 A1 起精英概率约 +60%（倍率来自 engine/ascension.ts）
+//   - 除最低与最高层外，每个房间有 1–3 条从下层进入、1–3 条通向上层
+//
+// 坐标系：y = 距 Boss 的行数（0 = Boss，1 = 第 15 层，15 = 第 1 层）
+//         floor = 16 - y
 // ============================================================
 
 import type { GameMap, MapNode, NodeType } from '../types';
@@ -18,57 +21,49 @@ import { RNG } from '../rng';
 
 const COLS = 7;
 const BOSS_ROW = 0;
-const START_ROW = 14;
+/** 第 15 层（Boss 前一层）：全部篝火 */
+const TOP_ROW = 1;
+/** 第 1 层：全部普通战斗 */
+const START_ROW = 15;
+/** 每层最多房间数（原版 7 列但每层最多 6 个房间） */
+const MAX_ROOMS_PER_ROW = 6;
+/** 原版固定生成 6 条起始路径 */
+const PATH_COUNT = 6;
+/** 每个房间最多 1–3 条从下层进入 */
+const MAX_INCOMING = 3;
+/** 第 9 层：宝箱层 */
+const TREASURE_ROW = 16 - 9; // = 7
 
-// StS 原版节点分布概率（按距离起点的距离分配难度）
-// distance = START_ROW - row（距离起点越远 = y 越小 = 难度越高）
-//   distance=0 (row=14)：起点怪物
-//   distance=1-4 (row=10-13)：基础难度
-//   distance=5-8 (row=6-9)：中等难度，精英更多
-//   distance=9-12 (row=2-5)：高级难度
-//   distance=13 (row=1)：篝火前夜
-//   distance=14 (row=0)：Boss
-function getNodeTypeForCell(
-  row: number,
-  rng: RNG,
-  eliteMult = 1,
-  _prevType?: NodeType
-): NodeType {
+/** 行 → 层数（第 1 层在底部） */
+export function rowToFloor(row: number): number {
+  return 16 - row;
+}
+
+// 原版权重表（wiki 的 Probabilities 一节）。treasure 不在其中：它只出现在固定层。
+const TYPE_ORDER: NodeType[] = ['monster', 'elite', 'shop', 'rest', 'event'];
+const TYPE_WEIGHTS: number[] = [0.53, 0.08, 0.05, 0.12, 0.22];
+
+function pickNodeType(rng: RNG, eliteMult = 1): NodeType {
+  const total = TYPE_WEIGHTS.reduce((s, w, i) => s + (i === 1 ? w * eliteMult : w), 0);
+  let r = rng.next() * total;
+  for (let i = 0; i < TYPE_ORDER.length; i++) {
+    r -= i === 1 ? TYPE_WEIGHTS[i] * eliteMult : TYPE_WEIGHTS[i];
+    if (r <= 0) return TYPE_ORDER[i];
+  }
+  return TYPE_ORDER[TYPE_ORDER.length - 1];
+}
+
+/** 固定层类型：第 1 层战斗 / 第 9 层宝箱 / 第 15 层篝火 / Boss 行 */
+function fixedTypeForRow(row: number): NodeType | null {
   if (row === BOSS_ROW) return 'boss';
   if (row === START_ROW) return 'monster';
-
-  const dist = START_ROW - row;
-  const r = rng.next();
-
-  // 每档给出权重（monster/elite/shop/treasure/rest/event），精英段乘 eliteMult。
-  // eliteMult=1 时累加结果与改动前的阈值完全一致。
-  const order: NodeType[] = ['monster', 'elite', 'shop', 'treasure', 'rest', 'event'];
-  const pick = (weights: number[], eliteIdx: number): NodeType => {
-    let acc = 0;
-    for (let i = 0; i < weights.length; i++) {
-      acc += i === eliteIdx ? weights[i] * eliteMult : weights[i];
-      if (r < acc) return order[i];
-    }
-    return order[order.length - 1];
-  };
-
-  // distance 1-4：基础难度（精英 7%）
-  if (dist <= 4) return pick([0.6, 0.07, 0.15, 0.1, 0, 0.08], 1);
-
-  // distance 5-8：中等难度（精英 10%，篝火 5%）
-  if (dist <= 8) return pick([0.5, 0.1, 0.1, 0.13, 0.05, 0.12], 1);
-
-  // distance 9-12：高级难度（精英 9%，篝火 18%）
-  if (dist <= 12) return pick([0.55, 0.09, 0.1, 0, 0.18, 0.08], 1);
-
-  // distance 13：篝火前夜（篝火 +50%：55%→70%；商店 30%→20%；怪物 15%→10%）
-  if (r < 0.7) return 'rest';
-  if (r < 0.9) return 'shop';
-  return 'monster';
+  if (row === TREASURE_ROW) return 'treasure';
+  if (row === TOP_ROW) return 'rest';
+  return null;
 }
 
 export interface MapGenOptions {
-  /** 精英节点概率倍率（勇气投石索 = 2） */
+  /** 精英节点概率倍率（A1+ = 1.6，勇气投石索再 ×2） */
   eliteChanceMultiplier?: number;
 }
 
@@ -76,72 +71,72 @@ export function generateMap(seed: number, act: number, opts: MapGenOptions = {})
   const eliteMult = opts.eliteChanceMultiplier ?? 1;
   const rng = new RNG(seed + act * 10000);
 
-  // ---- 步骤 1：生成 6 个起始路径 ----
-  // StS 原版：生成 6 条独立路径，每条从行 14 向上到行 1
-  // 然后合并/去重形成节点图
-  const paths: number[][] = []; // 每条路径是 column 序列
-  const pathCount = rng.int(3, 5); // 实际 StS 是 6 条，这里 3-5 简化
-
-  for (let p = 0; p < pathCount; p++) {
-    const path: number[] = [];
-    let col = rng.int(0, COLS - 1);
-    path.push(col);
-
-    for (let row = START_ROW - 1; row > 0; row--) {
-      // 下一步：-1, 0, +1
-      const choices: number[] = [];
-      if (col > 0) choices.push(col - 1);
-      choices.push(col);
-      if (col < COLS - 1) choices.push(col + 1);
-      col = rng.pick(choices);
-      path.push(col);
-    }
-
-    paths.push(path);
-  }
-
-  // ---- 步骤 2：合并路径，构建节点图 ----
-  // 节点 ID = `r{row}c{col}`
-  // path[i] 对应 row = START_ROW - i
   const nodeMap = new Map<string, MapNode>();
+  const nodeId = (row: number, col: number) => `r${row}c${col}`;
+  /** 已建立的边（去重，避免同一条边被多条路径重复计数） */
+  const edgeSet = new Set<string>();
+  /** 每个节点的入边数（用于强制 ≤ MAX_INCOMING） */
+  const incoming = new Map<string, number>();
+  /** 每行已放置的房间列 */
+  const rowCols = new Map<number, number[]>();
 
-  for (let p = 0; p < paths.length; p++) {
-    const path = paths[p];
-    for (let i = 0; i < path.length; i++) {
-      const row = START_ROW - i;
-      const col = path[i];
-      const id = `r${row}c${col}`;
-      if (!nodeMap.has(id)) {
-        const type = row === START_ROW ? 'monster' : getNodeTypeForCell(row, rng, eliteMult);
-        nodeMap.set(id, {
-          id,
-          x: col,
-          y: row,
-          type,
-          edges: [],
-          visited: false,
-          current: false,
-        });
+  const colsOf = (row: number) => rowCols.get(row) ?? [];
+  const edgeCount = (id: string) => incoming.get(id) ?? 0;
+
+  const ensureNode = (row: number, col: number): MapNode => {
+    const id = nodeId(row, col);
+    let n = nodeMap.get(id);
+    if (!n) {
+      const type = fixedTypeForRow(row) ?? pickNodeType(rng, eliteMult);
+      n = { id, x: col, y: row, type, edges: [], visited: false, current: false };
+      nodeMap.set(id, n);
+      rowCols.set(row, [...colsOf(row), col]);
+    }
+    return n;
+  };
+
+  const addEdge = (fromRow: number, fromCol: number, toRow: number, toCol: number) => {
+    const key = `${fromRow},${fromCol}->${toRow},${toCol}`;
+    if (edgeSet.has(key)) return;
+    edgeSet.add(key);
+    const from = nodeMap.get(nodeId(fromRow, fromCol));
+    const to = nodeMap.get(nodeId(toRow, toCol));
+    if (!from || !to) return;
+    from.edges.push(to.id);
+    incoming.set(to.id, edgeCount(to.id) + 1);
+  };
+
+  // ---- 步骤 1：生成 6 条起始路径（从第 1 层向上走到第 15 层）----
+  // 逐行走 -1/0/+1；若目标位置会违反约束（本层已满 6 房 / 入边已达 3 条），
+  // 换一个满足约束的列（路径合并），实在没有就退回原列。
+  for (let p = 0; p < PATH_COUNT; p++) {
+    let col = rng.int(0, COLS - 1);
+    // 起始层：允许合并（同列即同一个出生点）
+    ensureNode(START_ROW, col);
+
+    for (let row = START_ROW - 1; row >= TOP_ROW; row--) {
+      const options = [col - 1, col, col + 1].filter(c => c >= 0 && c < COLS);
+      // 打乱候选顺序，避免总是优先往左
+      for (let i = options.length - 1; i > 0; i--) {
+        const j = rng.int(0, i);
+        [options[i], options[j]] = [options[j], options[i]];
       }
+
+      const fits = (c: number) => {
+        const id = nodeId(row, c);
+        const exists = nodeMap.has(id);
+        if (exists) return edgeCount(id) < MAX_INCOMING;
+        return colsOf(row).length < MAX_ROOMS_PER_ROW;
+      };
+
+      const chosen = options.find(fits) ?? options[0];
+      ensureNode(row, chosen);
+      addEdge(row + 1, col, row, chosen);
+      col = chosen;
     }
   }
 
-  // ---- 步骤 3：连接边（每条路径相邻行连接，从下往上）----
-  for (const path of paths) {
-    for (let i = 0; i < path.length - 1; i++) {
-      const fromRow = START_ROW - i;
-      const toRow = START_ROW - i - 1;
-      const fromId = `r${fromRow}c${path[i]}`;
-      const toId = `r${toRow}c${path[i + 1]}`;
-      const from = nodeMap.get(fromId);
-      if (from && !from.edges.includes(toId)) {
-        from.edges.push(toId);
-      }
-    }
-  }
-
-  // ---- 步骤 4：Boss 行 ----
-  // 所有第 1 行节点连接到 Boss
+  // ---- 步骤 2：Boss 行 ----
   const bossNode: MapNode = {
     id: 'boss',
     x: Math.floor(COLS / 2),
@@ -151,26 +146,50 @@ export function generateMap(seed: number, act: number, opts: MapGenOptions = {})
     visited: false,
     current: false,
   };
-
-  const row1Nodes = Array.from(nodeMap.values()).filter(n => n.y === 1);
-  for (const n of row1Nodes) {
-    n.edges.push(bossNode.id);
+  for (const n of nodeMap.values()) {
+    if (n.y === TOP_ROW) n.edges.push(bossNode.id);
   }
   nodeMap.set('boss', bossNode);
 
-  // ---- 步骤 5：起始节点标记 ----
-  // 不再全部标记 visited；玩家未开始时 currentNodeId=null，getAvailableNodes 返回起始行
+  // ---- 步骤 3：裁剪不可达节点（起点到不了 = 玩家永远看不到）----
+  // 正常情况下不会发生（路径合并保证连通），作为保险。
+  const startIds = new Set(
+    Array.from(nodeMap.values()).filter(n => n.y === START_ROW).map(n => n.id)
+  );
+  const reachable = new Set<string>(startIds);
+  const queue = [...startIds];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    const node = nodeMap.get(id);
+    if (!node) continue;
+    for (const to of node.edges) {
+      if (!reachable.has(to)) {
+        reachable.add(to);
+        queue.push(to);
+      }
+    }
+  }
+  const pruned: string[] = [];
+  for (const [id] of nodeMap) {
+    if (id === 'boss' || reachable.has(id)) continue;
+    pruned.push(id);
+    // 其下层节点指向它的边也要一并去掉，避免死端
+    for (const other of nodeMap.values()) {
+      if (other.edges.includes(id)) other.edges = other.edges.filter(e => e !== id);
+    }
+  }
+  for (const id of pruned) nodeMap.delete(id);
+
   const allNodes = Array.from(nodeMap.values()).sort((a, b) => {
     if (a.y !== b.y) return a.y - b.y;
     return a.x - b.x;
   });
 
-  // 选择 Boss ID（由 store 根据楼层决定，这里先留空）
   return {
     nodes: allNodes,
     act,
     currentNodeId: null, // 玩家未在任何节点上
-    bossId: null,
+    bossId: null, // Boss 由 store 按幕决定
   };
 }
 
@@ -242,3 +261,20 @@ export function visitMapNode(map: GameMap, nodeId: string): GameMap {
     currentNodeId: nodeId,
   };
 }
+
+/** 地图结构常量（UI 计算画布、验证器断言都用它，避免两处各写一份） */
+export const MAP_DIMENSIONS = {
+  cols: COLS,
+  /** y 取值范围 0..15（0 = Boss 行） */
+  rows: 16,
+  bossRow: BOSS_ROW,
+  /** 第 15 层（Boss 前一层，全是篝火） */
+  topRow: TOP_ROW,
+  /** 第 1 层（全是普通战斗） */
+  startRow: START_ROW,
+  /** 第 9 层（全是宝箱） */
+  treasureRow: TREASURE_ROW,
+  maxRoomsPerRow: MAX_ROOMS_PER_ROW,
+  maxIncoming: MAX_INCOMING,
+  pathCount: PATH_COUNT,
+} as const;

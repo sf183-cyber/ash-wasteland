@@ -295,6 +295,16 @@ const BUFF_INFO: Record<string, BuffInfo> = {
     isDebuff: false,
   },
 
+  hex: {
+    name: '六芒诅咒',
+    desc: '每打出一张非攻击牌，就将 1 张「虚无」洗入抽牌堆。',
+    isDebuff: true,
+  },
+  confused: {
+    name: '困惑',
+    desc: '抽到的牌费用随机化（0–3）。',
+    isDebuff: true,
+  },
   // ===== 敌人专用 =====
   angry: {
     name: '愤怒',

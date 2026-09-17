@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { getAvailableNodes } from '../engine/mapgen';
+import { getAvailableNodes, MAP_DIMENSIONS, rowToFloor } from '../engine/mapgen';
 import { computeRelicFlags } from '../engine/relics';
 import type { NodeType, MapNode } from '../types';
 import { DeckViewer } from './DeckViewer';
@@ -30,14 +30,15 @@ const NODE_COLORS: Record<NodeType, string> = {
   boss: '#c0392b',
 };
 
-// 地图布局常量
-const COLS = 7;
-const ROWS = 15;
+// 地图布局常量（尺寸与引擎保持一致，避免两处各写一份）
+const COLS = MAP_DIMENSIONS.cols;
+const ROWS = MAP_DIMENSIONS.rows;
 
 export function MapScene() {
   const map = useGame(s => s.map);
   const visitNode = useGame(s => s.visitNode);
   const act = useGame(s => s.act);
+  const seedLabel = useGame(s => s.seedLabel);
   const player = useGame(s => s.player);
   const isMobile = useIsMobile();
 
@@ -99,6 +100,9 @@ export function MapScene() {
         <div className="text-white">
           <span className="text-lg font-bold">Act {act}</span>
           <span className="ml-3 text-sm text-gray-400">第 {act} 幕</span>
+          <span className="ml-3 text-xs text-gray-500" title="跑局种子：分享它可以让别人跑到同一张地图">
+            种子 {seedLabel}
+          </span>
         </div>
         <div className="flex gap-4 text-white text-sm">
           <span>❤️ {player.hp}/{player.maxHp}</span>
@@ -252,6 +256,24 @@ export function MapScene() {
             );
           })}
         </div>
+      </div>
+
+      {/* 每层层号（第 1 层在底部，第 15 层紧邻 Boss，与原版一致） */}
+      <div className="absolute inset-0 pointer-events-none">
+        {Array.from(new Set(map.nodes.map(n => n.y))).map(row => (
+          <div
+            key={`floor-${row}`}
+            className="absolute text-[10px] text-gray-500 select-none"
+            style={{
+              left: 0,
+              top: 20 + row * CELL_H + CELL_H / 2 - 7,
+              width: 34,
+              textAlign: 'right',
+            }}
+          >
+            {row === 0 ? 'Boss' : rowToFloor(row)}
+          </div>
+        ))}
       </div>
 
       {/* 图例 */}

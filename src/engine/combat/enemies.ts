@@ -9,6 +9,7 @@ import {
 import { getStanceDamageMultiplier } from './stances';
 import { getCard } from '../../data/cards';
 import { getEnemy } from '../../data/enemies';
+import { getAscensionMods, enemyKindOf } from '../ascension';
 
 // ============================================================
 // 敌人系统
@@ -22,9 +23,13 @@ function enemyUid(): string {
   return `e_${enemyUidCounter++}`;
 }
 
-export function createEnemy(def: EnemyDef, _ascension: number = 0, rng?: RNG): EnemyInstance {
-  // HP 在 maxHp 范围内随机（使用 seeded RNG 保证可复现）
-  const [minHp, maxHp] = def.maxHp;
+export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): EnemyInstance {
+  const mods = getAscensionMods(ascension);
+  const kind = enemyKindOf(def);
+  // A7/A8/A9：对应类型的敌人改用 hpRange（更高血量档）。数据里 hpRange 的注释标明了档位。
+  const useAscHp = mods.useHpRange[kind] && def.hpRange;
+  const [minHp, maxHp] = useAscHp ? def.hpRange! : def.maxHp;
+  // HP 在范围内随机（使用 seeded RNG 保证可复现）
   const hp = rng ? rng.int(minHp, maxHp) : minHp + Math.floor(Math.random() * (maxHp - minHp + 1));
 
   // 开局自带的常驻能力（板甲/工件/荆棘/再生/力量…，见 EnemyDef.startBuffs）
@@ -37,6 +42,7 @@ export function createEnemy(def: EnemyDef, _ascension: number = 0, rng?: RNG): E
     if (sb.regen) buffs = applyBuff(buffs, 'monster_regen', sb.regen);
     if (sb.thorns) buffs = applyBuff(buffs, 'thorns', sb.thorns);
     if (sb.platedArmor) buffs = applyBuff(buffs, 'plated_armor', sb.platedArmor);
+    if (sb.angry) buffs = applyBuff(buffs, 'angry', sb.angry);
   }
 
   return {
@@ -59,7 +65,7 @@ export function createEnemy(def: EnemyDef, _ascension: number = 0, rng?: RNG): E
 // StS 规则：不能连续 3 次同一招（多数敌人）
 // 注意：moveHistory 由 executeEnemyTurn 在执行后写入，这里只读取历史来决策，
 // 因此 pattern / phase2 的索引可以用 moveHistory.length 直接推算。
-export function pickNextMove(enemy: EnemyInstance, rng: RNG): EnemyInstance {
+export function pickNextMove(enemy: EnemyInstance, rng: RNG, ascension: number = 0): EnemyInstance {
   if (enemy.def.moves.length === 0) return enemy;
   if (enemy.def.moves.length === 1) {
     return { ...enemy, nextMoveId: enemy.def.moves[0].id };
@@ -111,6 +117,13 @@ export function pickNextMove(enemy: EnemyInstance, rng: RNG): EnemyInstance {
     if (lastMoveCount >= 2) {
       const filtered = enemy.def.moves.filter(m => m.id !== lastMove);
       if (filtered.length > 0) candidates = filtered;
+    }
+    // A17/A18/A19：对应类型的敌人更偏向攻击型招式。
+    // 原版是「换一套更难缠的招式组合」，本项目没有为每个敌人准备升档 moveset，
+    // 这里用「攻击招在随机池里出现两次」近似（选中概率翻倍）。
+    if (getAscensionMods(ascension).harderMoves[enemyKindOf(enemy.def)]) {
+      const attacks = candidates.filter(m => m.intent.type.includes('attack'));
+      if (attacks.length > 0) candidates = [...candidates, ...attacks];
     }
     moveId = rng.pick(candidates).id;
   }
@@ -164,6 +177,20 @@ function pickCustomAiMove(enemy: EnemyInstance, rng: RNG): string {
         whirlwind: 'charging_up',
       };
       return off[last] ?? 'charging_up';
+    }
+
+    // 盾牌小鬼：一直保护队友（只剩自己时改用盾击）
+    case 'shield_gremlin': {
+      const allyCount = (ai.allyCount as number) ?? 0;
+      return allyCount > 0 ? 'protect' : 'shield_bash';
+    }
+
+    // 小鬼巫师：蓄能×2 → 终极爆破；之后每蓄能×3 → 终极爆破
+    case 'gremlin_wizard': {
+      const blasts = hist.filter(m => m === 'ultimate_blast').length;
+      const need = blasts === 0 ? 2 : 3;
+      const sinceBlast = hist.length - (hist.lastIndexOf('ultimate_blast') + 1);
+      return sinceBlast < need ? 'charging' : 'ultimate_blast';
     }
 
     // ---------- 第二幕 ----------
@@ -373,9 +400,23 @@ export function sweepDeadEnemies(state: CombatState, log?: { text: string; type?
     return e;
   });
 
+  // 死亡结算：归还被夺走的牌、夺回被盗的金币
+  for (const e of newState.enemies) {
+    if (e.currentHp > 0 || e.isDead) continue;
+    if (e.stasisCard) {
+      newState = { ...newState, discardPile: [...newState.discardPile, e.stasisCard] };
+      log?.push({ text: `停滞解除：「${e.stasisCard.name}」回到你的弃牌堆`, type: 'system' });
+    }
+    const stolen = (e.aiState?.stolen as number) ?? 0;
+    if (stolen > 0) {
+      newState = { ...newState, goldStolen: Math.max(0, newState.goldStolen - stolen) };
+      log?.push({ text: `夺回被偷走的 ${stolen} 金币`, type: 'buff' });
+    }
+  }
+
   newState.enemies = newState.enemies
     .map(e => (e.currentHp <= 0 ? { ...e, isDead: true } : e))
-    .filter(e => !e.isDead);
+    .filter(e => !e.isDead && !e.isEscaped);
 
   // 注意：这里只往传入的 log 里推，**不**自行并入 combatLog。
   // 三个调用方（cards.ts::playCard、state.ts::prepareEnemyTurn、potion.ts）都会在末尾
@@ -453,7 +494,7 @@ function summonEnemies(
   }
   const spawned: EnemyInstance[] = [];
   for (let i = 0; i < n; i++) {
-    spawned.push(setIntentFromNextMove(pickNextMove(createEnemy(def, 0, rng), rng)));
+    spawned.push(setIntentFromNextMove(pickNextMove(createEnemy(def, state.ascension, rng), rng, state.ascension)));
   }
   log.push({ text: `召唤了 ${n} 个「${def.name}」`, type: 'system' });
   return { ...state, enemies: [...state.enemies, ...spawned] };
@@ -487,7 +528,9 @@ function applyEnemyMoveCustom(
   enemy: EnemyInstance,
   move: EnemyMove,
   log: EnemyMoveLog[],
-  rng: RNG
+  rng: RNG,
+  /** 本招式已对玩家造成的未格挡伤害（通用攻击分支先结算；吸命/吸血类需要） */
+  dealtToPlayer: number = 0
 ): { state: CombatState; enemy: EnemyInstance } {
   let newState = state;
   let e = enemy;
@@ -606,22 +649,50 @@ function applyEnemyMoveCustom(
     }
 
     // ============ 第二幕 ============
-    case 'chosen_hex':
-      log.push({ text: '[未实现] 神选者「六芒诅咒」：需要 Hex 管线', type: 'system' });
+    case 'chosen_hex': {
+      const art = tryArtifact(newState.playerBuffs);
+      newState = { ...newState, playerBuffs: art.buffs };
+      if (!art.blocked) {
+        newState = { ...newState, playerBuffs: applyBuff(newState.playerBuffs, 'hex', 1) };
+        log.push({ text: '六芒诅咒：你被打上「六芒诅咒」', type: 'debuff' });
+      } else {
+        log.push({ text: '六芒诅咒被「人工制品」抵消', type: 'buff' });
+      }
       break;
+    }
 
     case 'chosen_drain':
       e = { ...e, buffs: applyBuff(e.buffs, 'strength', 3) };
       log.push({ text: '神选者汲取：自身 +3 力量', type: 'buff' });
       break;
 
-    case 'shelled_parasite_life_suck':
-      log.push({ text: '[未实现] 吸命回复：需要读取本次未格挡伤害', type: 'system' });
+    case 'shelled_parasite_life_suck': {
+      // 通用攻击分支已先结算伤害；这里回复等于「未格挡伤害」的生命
+      const heal = dealtToPlayer;
+      if (heal > 0) {
+        e = { ...e, currentHp: Math.min(e.maxHp, e.currentHp + heal) };
+        log.push({ text: `吸命：回复 ${heal} 点生命`, type: 'buff' });
+      } else {
+        log.push({ text: '吸命：伤害被完全格挡，未回复', type: 'system' });
+      }
       break;
+    }
 
-    case 'snecko_perplexing_glare':
-      log.push({ text: '[未实现] 蛇蜥「困惑」：需要费用随机化管线', type: 'system' });
+    case 'snecko_perplexing_glare': {
+      const art = tryArtifact(newState.playerBuffs);
+      newState = { ...newState, playerBuffs: art.buffs };
+      if (!art.blocked) {
+        newState = {
+          ...newState,
+          playerBuffs: applyBuff(newState.playerBuffs, 'confused', 1),
+          hand: newState.hand.map(c => ({ ...c, costThisTurn: rng.int(0, 3) })),
+        };
+        log.push({ text: '困惑凝视：手牌费用被随机化，之后抽到的牌同样随机', type: 'debuff' });
+      } else {
+        log.push({ text: '困惑凝视被「人工制品」抵消', type: 'buff' });
+      }
       break;
+    }
 
     case 'centurion_protect': {
       const mystic = newState.enemies.find(x => !x.isDead && x.def.id === 'mystic');
@@ -657,21 +728,72 @@ function applyEnemyMoveCustom(
       break;
     }
 
-    case 'thief_mug':
-      log.push({ text: '[未实现] 窃取金币：需要把金币同步进战斗状态', type: 'system' });
+    case 'thief_mug': {
+      // 原版：潜行者偷 15 金币，劫匪偷 20；被偷的金币记在 goldStolen 上，
+      // 敌人若在战斗中死亡则归还，逃跑则永久失去（见 sweepDeadEnemies 与 store 结算）
+      const amount = e.def.id === 'mugger' ? 20 : 15;
+      const stolen = ((e.aiState?.stolen as number) ?? 0) + amount;
+      e = { ...e, aiState: { ...e.aiState, stolen } };
+      newState = { ...newState, goldStolen: newState.goldStolen + amount };
+      log.push({ text: `抢夺：偷走 ${amount} 金币`, type: 'debuff' });
       break;
+    }
 
-    case 'thief_escape':
-      log.push({ text: '[未实现] 逃跑：需要「带金币离场」的战斗结算', type: 'system' });
+    case 'thief_escape': {
+      const stolen = (e.aiState?.stolen as number) ?? 0;
+      e = { ...e, isEscaped: true };
+      log.push({
+        text: stolen > 0 ? `逃跑：带着 ${stolen} 金币离开了战斗` : '逃跑：离开了战斗',
+        type: 'crit',
+      });
       break;
+    }
 
     case 'gremlin_leader_encourage':
       newState = buffAllies(newState, e.uid, { strength: 3, block: 6 }, log);
       break;
 
-    case 'gremlin_leader_rally':
-      log.push({ text: '[未实现] 小鬼头目「集结」：缺少 5 种小鬼的数据', type: 'system' });
+    case 'shield_gremlin_protect': {
+      const alive = newState.enemies.filter(x => !x.isDead);
+      const others = alive.filter(x => x.uid !== e.uid);
+      const target = others.length > 0 ? rng.pick(others) : e;
+      // 原版：7 格挡（A2+ 8，A17+ 11）
+      const asc = newState.ascension ?? 0;
+      const block = 7 + (asc >= 2 ? 1 : 0) + (asc >= 17 ? 3 : 0);
+      if (target.uid === e.uid) {
+        e = { ...e, block: e.block + block };
+      } else {
+        newState = {
+          ...newState,
+          enemies: newState.enemies.map(x => (x.uid === target.uid ? { ...x, block: x.block + block } : x)),
+        };
+      }
+      log.push({ text: `保护：${target.def.name} +${block} 格挡`, type: 'block' });
       break;
+    }
+
+    case 'gremlin_leader_rally': {
+      // 原版：最多同时存在 2 只小鬼，种类随机
+      const kinds = ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'];
+      const onField = newState.enemies.filter(x => !x.isDead && kinds.includes(x.def.id)).length;
+      let slots = Math.max(0, 2 - onField);
+      const spawned: EnemyInstance[] = [];
+      while (slots > 0) {
+        const def = getEnemy(rng.pick(kinds));
+        if (!def) break;
+        spawned.push(setIntentFromNextMove(
+          pickNextMove(createEnemy(def, newState.ascension, rng), rng, newState.ascension),
+        ));
+        slots -= 1;
+      }
+      if (spawned.length > 0) {
+        newState = { ...newState, enemies: [...newState.enemies, ...spawned] };
+        log.push({ text: `集结！：召唤了 ${spawned.map(x => x.def.name).join('、')}`, type: 'system' });
+      } else {
+        log.push({ text: '集结！：场上小鬼已满', type: 'system' });
+      }
+      break;
+    }
 
     case 'book_multi_stab': {
       // 段数 = 本场已使用次数 + 2；通用攻击分支已结算其中 2 段
@@ -705,9 +827,27 @@ function applyEnemyMoveCustom(
       break;
     }
 
-    case 'bronze_orb_stasis':
-      log.push({ text: '[未实现] 停滞夺牌：需要「牌被夺取后归还」的管线', type: 'system' });
+    case 'bronze_orb_stasis': {
+      // 原版：夺取玩家抽牌堆中「稀有度最高」的一张牌，直到该敌人死亡才归还
+      const order: Record<string, number> = { rare: 3, uncommon: 2, common: 1, basic: 0 };
+      const pile = newState.drawPile;
+      if (pile.length === 0) {
+        log.push({ text: '停滞：你的抽牌堆是空的', type: 'system' });
+        break;
+      }
+      let pick = pile[0];
+      for (const c of pile) {
+        if ((order[c.rarity] ?? 0) > (order[pick.rarity] ?? 0)) pick = c;
+      }
+      e = { ...e, stasisCard: pick };
+      newState = {
+        ...newState,
+        drawPile: pile.filter(c => c.uid !== pick.uid),
+        enemies: newState.enemies.map(x => (x.uid === e.uid ? e : x)),
+      };
+      log.push({ text: `停滞：夺走了你抽牌堆里的「${pick.name}」`, type: 'debuff' });
       break;
+    }
 
     case 'collector_spawn':
       newState = summonEnemies(newState, 'torch_head', 2, 2, rng, log);
@@ -719,7 +859,9 @@ function applyEnemyMoveCustom(
       break;
 
     case 'champ_defensive_stance':
-      log.push({ text: '[未实现] 防御姿态的 5 层金属化', type: 'system' });
+      // 原版：获得 15 格挡（见 intent.block）与 5 层金属化（每回合结束获得等量格挡）
+      e = { ...e, buffs: applyBuff(e.buffs, 'metallicize', 5) };
+      log.push({ text: '防御姿态：+5 金属化', type: 'buff' });
       break;
 
     case 'champ_anger':
@@ -806,10 +948,6 @@ function applyEnemyMoveCustom(
       log.push({ text: '时间吞噬者加速：清除负面状态并回复至 50% 生命', type: 'buff' });
       break;
 
-    case 'time_eater_head_slam':
-      log.push({ text: '[未实现] 头槌的「减抽牌」效果', type: 'system' });
-      break;
-
     case 'donu_circle_of_power':
       newState = buffAllies(newState, e.uid, { strength: 3 }, log);
       e = { ...e, buffs: applyBuff(e.buffs, 'strength', 3) };
@@ -860,6 +998,8 @@ export function executeEnemyTurn(
   const log: { text: string; type: 'info' | 'damage' | 'block' | 'buff' | 'debuff' | 'system' | 'crit' }[] = [];
 
   const intent = e.intent;
+  // 本招式对玩家造成的未格挡伤害（吸命等 custom 需要读它）
+  let totalDealt = 0;
 
   // 史莱姆首领：HP ≤ 50% 时分裂为两只大史莱姆（替换自身，本回合不再行动）
   if (e.def.customAi === 'slime_boss' && e.currentHp > 0 && e.currentHp <= Math.floor(e.maxHp / 2)) {
@@ -867,10 +1007,10 @@ export function executeEnemyTurn(
     const spikeDef = getEnemy('spike_slime_l');
     if (acidDef && spikeDef) {
       const spawn = (def: EnemyDef) => {
-        let inst = createEnemy(def, 0, _rng);
+        let inst = createEnemy(def, state.ascension, _rng);
         // 分裂产物携带首领当前 HP（原版规则）
         inst = { ...inst, currentHp: e.currentHp, maxHp: e.currentHp };
-        return setIntentFromNextMove(pickNextMove(inst, _rng));
+        return setIntentFromNextMove(pickNextMove(inst, _rng, state.ascension));
       };
       log.push({ text: '史莱姆首领分裂了！', type: 'crit' });
       return {
@@ -902,11 +1042,14 @@ export function executeEnemyTurn(
   // 攻击（注意：连击意图是 'debuff_attack' / 'attack_defend' 这类组合类型，
   // 原先用 startsWith('attack') 判断，导致「造成 X 伤害并附加 debuff」的招式完全不掉血）
   if (intent.type.includes('attack') && intent.damage) {
+    // A2/A3/A4：对应类型的敌人伤害提升（数据可用 EnemyDef.ascDamageBonus 覆盖）
+    const ascDmgBonus = e.def.ascDamageBonus
+      ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)];
     const hits = intent.hits || 1;
     const stanceMult = getStanceDamageMultiplier(newState.stance, 'enemy');
-    let totalDealt = 0;
+    totalDealt = 0;
     for (let i = 0; i < hits; i++) {
-      let baseDmg = intent.damage;
+      let baseDmg = intent.damage + ascDmgBonus;
       // Wrath 倍率（玩家在 Wrath 受双倍伤）
       baseDmg = Math.floor(baseDmg * stanceMult);
       const dmg = calcEnemyAttackDamage(baseDmg, e, newState.playerBuffs);
@@ -1011,7 +1154,7 @@ export function executeEnemyTurn(
   // 招式自定义机制分发（原先 move.custom 完全没有被消费，8 个招式变成空转）
   const usedMove = e.def.moves.find(m => m.id === e.nextMoveId);
   if (usedMove?.custom) {
-    const r = applyEnemyMoveCustom(newState, e, usedMove, log, _rng);
+    const r = applyEnemyMoveCustom(newState, e, usedMove, log, _rng, totalDealt);
     newState = r.state;
     e = r.enemy;
   }

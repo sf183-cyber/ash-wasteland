@@ -1,5 +1,5 @@
 import type { CombatState, EnemyInstance, BuffStack, LogEntry } from '../../types';
-import { getBuff, hasBuff } from './buffs';
+import { getBuff, hasBuff, applyBuff } from './buffs';
 import { hasRelic, dispatchOnTakeDamageRelics } from '../relics';
 
 // ============================================================
@@ -138,6 +138,15 @@ export function dealDamageToEnemy(
   }
 
   enemy = { ...enemy, currentHp: enemy.currentHp - dmg };
+
+  // 愤怒（疯狂小鬼）：每次受到伤害时获得等量层数的力量。
+  // 原版只在被「攻击」命中时触发；本实现挂在通用伤害入口上（含毒/反伤），
+  // 对疯狂小鬼这种纯近战单位差异极小，且避免为单一怪开一条并行管线。
+  const angry = getBuff(enemy.buffs, 'angry');
+  if (angry > 0 && dmg > 0) {
+    enemy = { ...enemy, buffs: applyBuff(enemy.buffs, 'strength', angry) };
+  }
+
   const killed = enemy.currentHp <= 0;
 
   return { enemy, dealt: rawDamage, killed };

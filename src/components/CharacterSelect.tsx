@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { CHARACTERS } from '../data/characters';
 import { TrophyIcon } from './Icons';
+import { ASCENSION_DESCRIPTIONS, MAX_ASCENSION } from '../engine/ascension';
+import { CompendiumScene } from './CompendiumScene';
 
 export function CharacterSelect() {
   const startGame = useGame(s => s.startGame);
@@ -11,7 +14,20 @@ export function CharacterSelect() {
   const meta = useGame(s => s.meta);
   const isMobile = useIsMobile();
 
+  // 每个角色当前选中的飞升等级（点击卡片即按该等级开局）
+  const [ascSel, setAscSel] = useState<Record<string, number>>({});
+  // 自定义种子（空 = 随机）
+  const [seedInput, setSeedInput] = useState('');
+  // 资料页（统计 / 卡牌图鉴）
+  const [showCompendium, setShowCompendium] = useState(false);
+  // 已解锁的飞升上限：通关一次解锁下一级（见 store.nextAct）
+  const unlockedAsc = (id: string) =>
+    Math.min(MAX_ASCENSION, (meta.ascension as Record<string, number> | undefined)?.[id] ?? 0);
+  const ascOf = (id: string) => ascSel[id] ?? 0;
+
   const savedChar = savedRun ? CHARACTERS.find(c => c.id === savedRun.character) : null;
+
+  if (showCompendium) return <CompendiumScene onClose={() => setShowCompendium(false)} />;
 
   return (
     <div className="fixed inset-0 flex flex-col items-center justify-center vignette overflow-auto" style={{ background: 'linear-gradient(180deg, #12100d 0%, #1a1512 50%, #2a1a15 100%)' }}>
@@ -57,13 +73,33 @@ export function CharacterSelect() {
         </div>
       )}
 
+      {/* 种子（原版 Set Seed）：留空则随机；填了就是同一张地图、同一串随机结果 */}
+      <div className={`sts-seed-row flex items-center gap-2 ${isMobile ? 'mb-3' : 'mb-5'}`}>
+        <label className="text-xs text-parchment-dark">种子</label>
+        <input
+          className={`sts-seed-input bg-black/40 border border-iron/60 rounded px-2 py-1 ${isMobile ? 'text-[11px] w-28' : 'text-xs w-40'} text-parchment tracking-wider focus:border-ember/70 outline-none`}
+          placeholder="留空则随机"
+          value={seedInput}
+          maxLength={20}
+          onChange={e => setSeedInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+        />
+        {seedInput && (
+          <button
+            className="sts-seed-clear text-[10px] text-parchment-dark hover:text-ember transition-colors"
+            onClick={() => setSeedInput('')}
+          >
+            清除
+          </button>
+        )}
+      </div>
+
       {/* Character cards - 横屏时 2x2 网格 */}
       <div className={`${isMobile ? 'sts-char-select-grid grid grid-cols-2' : 'flex gap-6'} ${isMobile ? 'mb-3' : 'mb-8'}`}>
         {CHARACTERS.map(char => (
           <div
             key={char.id}
             className={`sts-char-card panel ${isMobile ? 'p-3' : 'p-6'} ${isMobile ? 'w-44' : 'w-64'} cursor-pointer hover:border-ember/50 transition-all duration-200 hover:-translate-y-1 group`}
-            onClick={() => startGame(char.id)}
+            onClick={() => startGame(char.id, ascOf(char.id), seedInput)}
           >
             {/* Avatar */}
             <div
@@ -98,6 +134,39 @@ export function CharacterSelect() {
               <span>💰 {char.startGold}</span>
               <span>🎴 {char.startDeck.length}张</span>
             </div>
+
+            {/* 飞升等级选择（解锁后才显示；点卡片即按当前选中的等级开局） */}
+            {unlockedAsc(char.id) > 0 && (
+              <div
+                className="mt-2 pt-2 border-t border-iron/50"
+                onClick={e => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <button
+                    className="sts-asc-dec px-2 py-0.5 text-parchment-dark hover:text-ember disabled:opacity-30 transition-colors"
+                    disabled={ascOf(char.id) <= 0}
+                    onClick={() => setAscSel(s => ({ ...s, [char.id]: Math.max(0, ascOf(char.id) - 1) }))}
+                  >
+                    ◀
+                  </button>
+                  <span className={`text-xs font-bold ${ascOf(char.id) > 0 ? 'text-ember' : 'text-parchment-dark'}`}>
+                    飞升 {ascOf(char.id)} / {unlockedAsc(char.id)}
+                  </span>
+                  <button
+                    className="sts-asc-inc px-2 py-0.5 text-parchment-dark hover:text-ember disabled:opacity-30 transition-colors"
+                    disabled={ascOf(char.id) >= unlockedAsc(char.id)}
+                    onClick={() => setAscSel(s => ({ ...s, [char.id]: Math.min(unlockedAsc(char.id), ascOf(char.id) + 1) }))}
+                  >
+                    ▶
+                  </button>
+                </div>
+                {ascOf(char.id) > 0 && (
+                  <div className={`${isMobile ? 'text-[9px]' : 'text-[10px]'} text-ember/80 text-center mt-1 leading-tight`}>
+                    {ASCENSION_DESCRIPTIONS.find(d => d.level === ascOf(char.id))?.text ?? ''}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -110,7 +179,17 @@ export function CharacterSelect() {
         <span>死亡: {meta.totalDeaths}</span>
         <span>最高层: {meta.highestFloor}</span>
         <span>最佳: {meta.bestScore}</span>
+        <span>最高飞升: {Math.max(0, ...Object.values(meta.ascension ?? {}))}</span>
       </div>
+      <div className={`${isMobile ? 'text-[9px]' : 'text-[10px]'} text-iron text-center mt-2 px-4`}>
+        用任一角色击败第三幕 Boss 即可解锁该角色的下一级飞升（A1–A20）
+      </div>
+      <button
+        className="sts-compendium-btn mt-3 px-4 py-1.5 rounded border border-iron/60 text-parchment-dark hover:text-ember hover:border-ember/60 text-xs transition-colors"
+        onClick={() => setShowCompendium(true)}
+      >
+        统计 / 卡牌图鉴
+      </button>
     </div>
   );
 }

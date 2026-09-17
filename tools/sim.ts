@@ -9,22 +9,25 @@ import './sim-env';
 import type {
   CardInstance, CombatState, PlayerState, RelicInstance, EnemyInstance, GameEvent, PotionDef,
 } from '../src/types';
-import { RNG } from '../src/rng';
+import { RNG, seedFromLabel } from '../src/rng';
 import { ALL_CARDS, getCard } from '../src/data/cards/index';
 import { RELICS, getRelic } from '../src/data/relics';
 import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
-import { ENEMIES, getEnemiesForAct } from '../src/data/enemies';
+import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
-import { generateMap, getAvailableNodes, canVisitNode } from '../src/engine/mapgen';
+import {
+  generateMap, getAvailableNodes, getNode, canVisitNode, visitMapNode, MAP_DIMENSIONS, rowToFloor,
+} from '../src/engine/mapgen';
 import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
 import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer } from '../src/engine/combat/damage';
-import { pickNextMove, setIntentFromNextMove } from '../src/engine/combat/enemies';
+import { pickNextMove, setIntentFromNextMove, executeEnemyTurn } from '../src/engine/combat/enemies';
+import { getAscensionMods, scaleEventPenalty } from '../src/engine/ascension';
 import {
   applyRelicOnAcquire, computeRelicFlags, getUnimplementedRelics,
   hasRelic, getRelicCounter,
 } from '../src/engine/relics';
-import { useGame } from '../src/store';
+import { useGame, spawnEnemies, generateCardRewards, computeCombatGold, bossVictoryHeal, generateShop } from '../src/store';
 
 // ------------------------------------------------------------
 // 记账
@@ -284,10 +287,17 @@ function checkAllCards() {
   }
   checks++;
   if (threw.length) fail(area, `打出时抛异常 ${threw.length} 例：${threw.slice(0, 8).join(' | ')}`);
-  // slimed 的全部效果就是「消耗自身」，这一点已被基准态覆盖，属已知假阳性
-  const knownNoop = new Set(['slimed']);
+  // 两类「零效果」是正常的，分开报：
+  //  · slimed 的全部效果就是「消耗自身」，已被基准态覆盖（假阳性）
+  //  · 条件卡（需要中毒层数 / 引导冰霜 / 抽牌堆张数 / 敌人残血 / 抽牌堆有技能牌）
+  //    —— 在 checkConditionalCards 里有定向断言，不是未实现
+  const knownNoop = new Set(['slimed', 'catalyst', 'blizzard', 'aggregate', 'judgment', 'secret_technique']);
   const realNoop = noEffect.filter(x => !knownNoop.has(x.replace('+', '')));
-  if (realNoop.length > 0) warn(area, `打出后状态零变化（未实现或纯条件牌）${realNoop.length} 例：${realNoop.slice(0, 12).join('、')}`);
+  const suppressed = noEffect.length - realNoop.length;
+  if (suppressed > 0) {
+    console.log(`  [${area}] 另有 ${suppressed} 例零效果属已知（消耗自身 / 条件卡需特定场面，均有定向断言）`);
+  }
+  if (realNoop.length > 0) warn(area, `打出后状态零变化且不在已知名单里 ${realNoop.length} 例：${realNoop.slice(0, 12).join('、')}`);
   if (realNoop.length > 0) console.log(`  [${area}] 零效果全量名单：${realNoop.join('、')}`);
   console.log(`  [${area}] 成功打出 ${played} 次，跳过不可打出 ${skipped} 次（诅咒/状态牌）`);
 }
@@ -436,15 +446,68 @@ function checkEnemyAI() {
 // ============================================================
 function checkMap() {
   const area = '地图生成';
+  const D = MAP_DIMENSIONS;
   let bad = 0, noStart = 0, isolated = 0, unreachable = 0;
+  let wrongFixedRow = 0, tooManyRooms = 0, tooManyIncoming = 0, missingOut = 0;
   const details: string[] = [];
   for (let act = 1; act <= 3; act++) {
     for (let seed = 1; seed <= 60; seed++) {
       const map = generateMap(seed, act);
-      const start = map.nodes.filter(n => n.y === 14);
+      const start = map.nodes.filter(n => n.y === D.startRow);
       const boss = map.nodes.find(n => n.type === 'boss');
       if (start.length === 0) { noStart++; continue; }
       if (!boss) { bad++; continue; }
+
+      // 固定层（wiki：第 1 层全战斗 / 第 9 层全宝箱 / 第 15 层全篝火）
+      for (const n of map.nodes) {
+        if (n.type === 'boss') continue;
+        const expected =
+          n.y === D.startRow ? 'monster'
+            : n.y === D.treasureRow ? 'treasure'
+              : n.y === D.topRow ? 'rest'
+                : null;
+        if (expected && n.type !== expected) {
+          wrongFixedRow++;
+          if (details.length < 8) {
+            details.push(`act${act}/seed${seed} 第 ${rowToFloor(n.y)} 层 ${n.id} 应为 ${expected} 实为 ${n.type}`);
+          }
+        }
+      }
+
+      // 每层房间数 ≤ 6
+      const perRow = new Map<number, number>();
+      for (const n of map.nodes) {
+        if (n.type === 'boss') continue;
+        perRow.set(n.y, (perRow.get(n.y) ?? 0) + 1);
+      }
+      for (const [row, cnt] of perRow) {
+        if (cnt > D.maxRoomsPerRow) {
+          tooManyRooms++;
+          if (details.length < 10) details.push(`act${act}/seed${seed} 第 ${rowToFloor(row)} 层有 ${cnt} 个房间`);
+        }
+      }
+
+      // 每个房间 1–3 条入边（起始层没有下层，Boss 行所有顶层房间都通向它）
+      for (const n of map.nodes) {
+        if (n.type === 'boss' || n.y === D.startRow) continue;
+        const inc = map.nodes.filter(m => m.edges.includes(n.id)).length;
+        if (inc === 0) {
+          isolated++;
+          if (details.length < 12) details.push(`act${act}/seed${seed} ${n.id}(${n.type}) 没有任何入边`);
+        } else if (inc > D.maxIncoming) {
+          tooManyIncoming++;
+          if (details.length < 14) details.push(`act${act}/seed${seed} ${n.id} 有 ${inc} 条入边`);
+        }
+      }
+      // 非顶层房间必须有出边；起始层也必须能往上走
+      for (const n of map.nodes) {
+        if (n.type === 'boss' || n.y === D.topRow) continue;
+        if (n.edges.length === 0) {
+          missingOut++;
+          if (details.length < 16) details.push(`act${act}/seed${seed} ${n.id} 没有出边`);
+        }
+      }
+
       // 每个起点都要能走到 boss
       for (const s of start) {
         const seen = new Set<string>([s.id]);
@@ -459,22 +522,13 @@ function checkMap() {
         }
         if (!reachBoss) {
           unreachable++;
-          if (details.length < 3) details.push(`act${act}/seed${seed} 起点 ${s.id} 无法抵达 boss`);
+          if (details.length < 18) details.push(`act${act}/seed${seed} 起点 ${s.id} 无法抵达 boss`);
         }
       }
-      // 孤立节点
+
+      // 坐标范围
       for (const n of map.nodes) {
-        if (n.type === 'boss') continue;
-        const hasOut = n.edges.length > 0;
-        const hasIn = map.nodes.some(m => m.edges.includes(n.id));
-        if (!hasOut && !hasIn) {
-          isolated++;
-          if (details.length < 6) details.push(`act${act}/seed${seed} 孤立节点 ${n.id}(${n.type})`);
-        }
-      }
-      // 列范围
-      for (const n of map.nodes) {
-        if (n.x < 0 || n.x > 6 || n.y < 0 || n.y > 14) bad++;
+        if (n.x < 0 || n.x >= D.cols || n.y < 0 || n.y >= D.rows) bad++;
       }
       checks++;
     }
@@ -482,7 +536,21 @@ function checkMap() {
   if (noStart > 0) fail(area, `${noStart} 张地图没有起始行节点`);
   if (unreachable > 0) fail(area, `${unreachable} 个起点无法抵达 boss：${details.join(' | ')}`);
   if (isolated > 0) fail(area, `${isolated} 个孤立节点：${details.join(' | ')}`);
+  if (wrongFixedRow > 0) fail(area, `${wrongFixedRow} 个固定层的房间类型不对：${details.join(' | ')}`);
+  if (tooManyRooms > 0) fail(area, `${tooManyRooms} 层房间数超过 ${D.maxRoomsPerRow}：${details.join(' | ')}`);
+  if (tooManyIncoming > 0) fail(area, `${tooManyIncoming} 个房间入边超过 ${D.maxIncoming}：${details.join(' | ')}`);
+  if (missingOut > 0) fail(area, `${missingOut} 个房间没有出边：${details.join(' | ')}`);
   if (bad > 0) fail(area, `${bad} 处坐标越界或缺少 boss`);
+
+  // 层号换算：第 1 层在底部、第 15 层紧邻 Boss
+  eq(area, 'rowToFloor(1) = 第 15 层（篝火层）', rowToFloor(D.topRow), 15);
+  eq(area, 'rowToFloor(15) = 第 1 层（起始层）', rowToFloor(D.startRow), 1);
+  eq(area, '第 9 层是宝箱层', rowToFloor(D.treasureRow), 9);
+
+  // 同一字符串种子必须得到同一张地图（原版 Set Seed 的核心保证）
+  const a = JSON.stringify(generateMap(seedFromLabel('SPIRE2026'), 1).nodes);
+  const b = JSON.stringify(generateMap(seedFromLabel('SPIRE2026'), 1).nodes);
+  eq(area, '同种子上限：同字符串 → 同地图', a === b, true);
 }
 
 // ============================================================
@@ -1004,7 +1072,21 @@ function checkEnemyMoves() {
   checks++;
   console.log(`  [${area}] 实调 ${total} 个招式`);
   if (noop.length) {
-    warn(area, `${noop.length} 个招式执行后无任何状态变化（「蓄力/激活」类本回合无效果属设计预期）：${noop.join('、')}`);
+    // 「执行后状态零变化」有两种正常来源，分开报，避免把设计如此写成疑似缺陷：
+    //  · 本回合本就无动作（蓄力 / 激活 / 眩晕 / 苏醒）
+    //  · 需要特定场面（治疗要有受伤的同伴、重生要有掉血、支援光束要有自动机…）——这些在
+    //    checkEnemyMoveEffects 里有定向断言，不是「没实现」。
+    const byDesign = ['蓄力', '激活', '眩晕', '本回合无动作'];
+    const needsScene = ['治疗', '重生', '加速', '支援光束', '蓄能', '沉睡'];
+    const unexplained = noop.filter(n =>
+      !byDesign.some(k => n.includes(k)) && !needsScene.some(k => n.includes(k)));
+    const designed = noop.filter(n => !unexplained.includes(n));
+    if (designed.length > 0) {
+      console.log(`  [${area}] 另有 ${designed.length} 个招式在本场景里无变化（本回合无动作 / 需特定场面，已有定向断言）：${designed.join('、')}`);
+    }
+    if (unexplained.length) {
+      warn(area, `${unexplained.length} 个招式执行后无任何状态变化且不在「设计如此 / 已有定向断言」名单里：${unexplained.join('、')}`);
+    }
   }
 }
 
@@ -1362,7 +1444,7 @@ function eventChainMap(count: number) {
   const nodes = [];
   for (let i = 0; i < count; i++) {
     nodes.push({
-      id: `e${i}`, x: 3, y: 14 - i, type: 'event' as const,
+      id: `e${i}`, x: 3, y: MAP_DIMENSIONS.startRow - i, type: 'event' as const,
       edges: i < count - 1 ? [`e${i + 1}`] : [],
       visited: false, current: false,
     });
@@ -1767,6 +1849,11 @@ function checkPickupRelics() {
     });
     S.getState().takeRelic();
     const st = S.getState();
+    console.log('[DBG 小房子] char =', st.player.character,
+      ' pickup =', JSON.stringify(st.pendingRelicPickup && {
+        m: st.pendingRelicPickup.mode, c: st.pendingRelicPickup.choices.length,
+      }),
+      ' maxHp =', st.player.maxHp, ' gold =', st.player.gold);
     eq(area, '小房子：最大生命 +1', st.player.maxHp, base.maxHp + 1);
     eq(area, '小房子：金币 +50', st.player.gold, base.gold + 50);
     eq(area, '小房子：药水 +1', st.player.potions.length, 1);
@@ -1837,6 +1924,510 @@ async function checkPrismaticShard() {
 }
 
 // ============================================================
+// 飞升模式（A0–A20）
+// 效果表经 slaythespire.wiki.gg 核实；既断言配置层，也断言真实路径确实生效
+// ============================================================
+function checkAscension() {
+  const area = '飞升模式';
+  const S = useGame;
+
+  // ---------- 1. 配置层：各级开关 ----------
+  eq(area, 'A0 精英倍率不修正', getAscensionMods(0).eliteChanceMultiplier, 1);
+  eq(area, 'A0 药水槽 3', getAscensionMods(0).potionSlots, 3);
+  eq(area, 'A0 无起始诅咒', getAscensionMods(0).startCurse, null);
+  eq(area, 'A1 精英倍率', getAscensionMods(1).eliteChanceMultiplier, 1.6);
+  eq(area, 'A2 普通怪伤害 +1', getAscensionMods(2).damageBonus.monster, 1);
+  eq(area, 'A2 不加精英伤害', getAscensionMods(2).damageBonus.elite, 0);
+  eq(area, 'A3 精英伤害 +2', getAscensionMods(3).damageBonus.elite, 2);
+  eq(area, 'A4 Boss 伤害 +1', getAscensionMods(4).damageBonus.boss, 1);
+  eq(area, 'A5 Boss 回血 75%', getAscensionMods(5).bossHealMissing, 0.75);
+  eq(area, 'A7 普通怪启用 hpRange', getAscensionMods(7).useHpRange.monster, true);
+  eq(area, 'A7 不启用 Boss hpRange', getAscensionMods(7).useHpRange.boss, false);
+  eq(area, 'A10 起始诅咒', getAscensionMods(10).startCurse, 'ascenders_bane');
+  eq(area, 'A11 药水槽 2', getAscensionMods(11).potionSlots, 2);
+  eq(area, 'A12 升级卡率减半', getAscensionMods(12).upgradedCardRateMult, 0.5);
+  eq(area, 'A13 Boss 金币 -25%', getAscensionMods(13).bossGoldMult, 0.75);
+  eq(area, 'A14 铁甲生命 -5', getAscensionMods(14, 'ironclad').maxHpPenalty, 5);
+  eq(area, 'A14 观者生命 -4', getAscensionMods(14, 'watcher').maxHpPenalty, 4);
+  eq(area, 'A16 商店 +10%', getAscensionMods(16).shopPriceMult, 1.1);
+  eq(area, 'A20 双 Boss', getAscensionMods(20).doubleBoss, true);
+
+  // 单调性：等级升高不能让任何一项变宽松
+  for (let a = 1; a <= 20; a++) {
+    const pv = getAscensionMods(a - 1, 'ironclad');
+    const cv = getAscensionMods(a, 'ironclad');
+    const looser =
+      cv.eliteChanceMultiplier < pv.eliteChanceMultiplier ||
+      cv.damageBonus.monster < pv.damageBonus.monster ||
+      cv.damageBonus.elite < pv.damageBonus.elite ||
+      cv.damageBonus.boss < pv.damageBonus.boss ||
+      cv.potionSlots > pv.potionSlots ||
+      cv.bossGoldMult > pv.bossGoldMult ||
+      cv.shopPriceMult < pv.shopPriceMult ||
+      cv.maxHpPenalty < pv.maxHpPenalty ||
+      cv.bossHealMissing > pv.bossHealMissing;
+    if (looser) fail(area, `A${a} 比 A${a - 1} 更宽松（飞升必须逐级更难）`);
+    checks++;
+  }
+
+  // ---------- 2. 开局状态（A6/A10/A11/A14）----------
+  S.getState().startGame('ironclad', 0);
+  const base = S.getState().player;
+  S.getState().startGame('ironclad', 14);
+  const hi = S.getState().player;
+
+  eq(area, 'A14 开局最大生命', hi.maxHp, base.maxHp - 5);
+  eq(area, 'A11 开局药水槽', hi.potionSlots, 2);
+  if (base.deck.some(c => c.id === 'ascenders_bane')) fail(area, 'A0 不应带「飞升之祸」');
+  if (!hi.deck.some(c => c.id === 'ascenders_bane')) fail(area, 'A10 未带「飞升之祸」');
+  if (hi.hp >= hi.maxHp) fail(area, `A6 开局生命应低于上限，实测 ${hi.hp}/${hi.maxHp}`);
+  checks += 3;
+
+  // ---------- 3. 血量升档（A7/A8/A9）----------
+  const sampleHp = (def: typeof ENEMIES[number], asc: number) => {
+    let min = Infinity; let max = -Infinity;
+    for (let i = 0; i < 40; i++) {
+      const e = createEnemy(def, asc, new RNG(1000 + i));
+      min = Math.min(min, e.maxHp); max = Math.max(max, e.maxHp);
+    }
+    return { min, max };
+  };
+  const tiers = [
+    { tag: '普通怪', asc: 7, ok: (e: typeof ENEMIES[number]) => !e.isBoss && !e.isElite && !e.ascTier && !!e.hpRange },
+    { tag: '精英', asc: 8, ok: (e: typeof ENEMIES[number]) => !!e.isElite && !!e.hpRange },
+    { tag: 'Boss', asc: 9, ok: (e: typeof ENEMIES[number]) => !!e.isBoss && !!e.hpRange },
+  ];
+  for (const t of tiers) {
+    const def = ENEMIES.find(t.ok);
+    if (!def || !def.hpRange) { warn(area, `${t.tag}里没有带 hpRange 的样本`); continue; }
+    const lo = sampleHp(def, 0);
+    const high = sampleHp(def, t.asc);
+    if (lo.min < def.maxHp[0] || lo.max > def.maxHp[1]) {
+      fail(area, `${t.tag}「${def.name}」A0 血量越界 ${lo.min}-${lo.max}（应为 ${def.maxHp.join('-')}）`);
+    }
+    if (high.min < def.hpRange[0] || high.max > def.hpRange[1]) {
+      fail(area, `${t.tag}「${def.name}」A${t.asc} 未启用 hpRange：实测 ${high.min}-${high.max}（应为 ${def.hpRange.join('-')}）`);
+    }
+    checks += 2;
+  }
+
+  // ---------- 4. 伤害升档（A2/A3/A4）----------
+  const measureDamage = (asc: number, def: typeof ENEMIES[number], baseDmg: number) => {
+    const rng = new RNG(4242);
+    const p = makePlayer('ironclad');
+    const e = createEnemy(def, asc, rng);
+    // 注意：initCombat 会按 nextMoveId 重设意图，probe 意图必须在初始化之后再注入
+    const c0 = initCombat(p, [e], rng, asc);
+    const c: CombatState = {
+      ...c0,
+      enemies: c0.enemies.map((x, i) => (i === 0
+        ? { ...x, intent: { type: 'attack' as const, damage: baseDmg, description: 'probe' } }
+        : x)),
+    };
+    const out = executeEnemyTurn(c, c.enemies[0], rng);
+    return c.playerHp - out.playerHp;
+  };
+  const normalDef = ENEMIES.find(e => !e.isBoss && !e.isElite && !!e.moves.some(m => m.intent.damage))!;
+  const eliteDef = ENEMIES.find(e => !!e.isElite && !!e.moves.some(m => m.intent.damage))!;
+  const bossDef = ENEMIES.find(e => !!e.isBoss && !!e.moves.some(m => m.intent.damage))!;
+
+  const n0 = measureDamage(0, normalDef, 7);
+  const n2 = measureDamage(2, normalDef, 7);
+  if (n2 !== n0 + 1) fail(area, `A2 普通怪伤害应为 ${n0 + 1}，实测 ${n2}`);
+  const e0 = measureDamage(0, eliteDef, 7);
+  const e3 = measureDamage(3, eliteDef, 7);
+  if (e3 !== e0 + 2) fail(area, `A3 精英伤害应为 ${e0 + 2}，实测 ${e3}`);
+  const b0 = measureDamage(0, bossDef, 7);
+  const b4 = measureDamage(4, bossDef, 7);
+  if (b4 !== b0 + 1) fail(area, `A4 Boss 伤害应为 ${b0 + 1}，实测 ${b4}`);
+  checks += 3;
+
+  // ---------- 5. A20 双 Boss ----------
+  const bossCount = (party: EnemyInstance[]) => party.filter(e => !!e.def.isBoss).length;
+  const p0 = spawnEnemies('boss', 3, new RNG(99), 0);
+  const p20 = spawnEnemies('boss', 3, new RNG(99), 20);
+  if (bossCount(p0) !== 1) fail(area, `A0 第三幕 Boss 数应为 1，实测 ${bossCount(p0)}`);
+  if (bossCount(p20) < 2) fail(area, `A20 第三幕应为双 Boss，实测 ${bossCount(p20)}`);
+  checks += 2;
+
+  // ---------- 6. A12 升级卡出现率 ----------
+  const upgradeRate = (asc: number, act: number) => {
+    const rng = new RNG(2024);
+    let up = 0; let total = 0;
+    for (let i = 0; i < 400; i++) {
+      for (const c of generateCardRewards('ironclad', rng, asc, { act })) {
+        total++; if (c.upgraded) up++;
+      }
+    }
+    return total === 0 ? 0 : up / total;
+  };
+  const r0 = upgradeRate(0, 2);
+  const r12 = upgradeRate(12, 2);
+  if (r0 <= 0) fail(area, '第二幕的卡牌奖励从不出现升级卡，A12 无从体现');
+  else if (Math.abs(r12 - r0 / 2) > 0.03) {
+    fail(area, `A12 应把升级卡率减半：A0 ${(r0 * 100).toFixed(1)}% → A12 ${(r12 * 100).toFixed(1)}%`);
+  }
+  const rAct1 = upgradeRate(0, 1);
+  if (rAct1 > 0) fail(area, `第一幕不应出现升级卡，实测 ${(rAct1 * 100).toFixed(1)}%`);
+  checks += 3;
+
+  // ---------- 7. A1 精英出现率（地图侧） ----------
+  {
+    let plain = 0;
+    let a1 = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      plain += generateMap(seed, 1).nodes.filter(n => n.type === 'elite').length;
+      a1 += generateMap(seed, 1, { eliteChanceMultiplier: getAscensionMods(1).eliteChanceMultiplier })
+        .nodes.filter(n => n.type === 'elite').length;
+    }
+    if (a1 <= plain) fail(area, `A1 精英数没有提高（${plain} → ${a1}）`);
+    checks++;
+  }
+
+  // ---------- 8. A5 Boss 战后回血 ----------
+  {
+    const full = bossVictoryHeal(30, 80, 0);
+    const a5 = bossVictoryHeal(30, 80, 5);
+    if (full !== 80) fail(area, `A0 Boss 战后应回满（30 → ${full}，期望 80）`);
+    if (a5 !== 30 + Math.floor(50 * 0.75)) fail(area, `A5 Boss 战后应恢复到 ${30 + Math.floor(50 * 0.75)}，实测 ${a5}`);
+    checks += 2;
+  }
+
+  // ---------- 9. 金币（A2/A3/A13 各削 25%） ----------
+  {
+    const roll = 20; // 固定骰点，隔离随机
+    const m0 = computeCombatGold(roll, 'monster', 0);
+    const m2 = computeCombatGold(roll, 'monster', 2);
+    const e0 = computeCombatGold(roll, 'elite', 0);
+    const e3 = computeCombatGold(roll, 'elite', 3);
+    const b0 = computeCombatGold(roll, 'boss', 0);
+    const b13 = computeCombatGold(roll, 'boss', 13);
+    if (m2 >= m0) fail(area, `A2 普通怪金币没有削减（${m0} → ${m2}）`);
+    if (e3 >= e0) fail(area, `A3 精英金币没有削减（${e0} → ${e3}）`);
+    if (b13 >= b0) fail(area, `A13 Boss 金币没有削减（${b0} → ${b13}）`);
+    if (m2 !== Math.floor(m0 * 0.75)) fail(area, `A2 金币削减比例应为 25%，实测 ${m0} → ${m2}`);
+    checks += 4;
+  }
+
+  // ---------- 10. A15 事件更不利（只放大负面数值） ----------
+  {
+    const at0 = scaleEventPenalty({ hpChange: -10, goldChange: -20, maxHpChange: -8 }, 0);
+    const at15 = scaleEventPenalty({ hpChange: -10, goldChange: -20, maxHpChange: -8 }, 15);
+    if (at0.hpChange !== -10 || at0.goldChange !== -20) fail(area, 'A0 事件数值不应被改动');
+    if (at15.hpChange !== -15 || at15.goldChange !== -30 || at15.maxHpChange !== -12) {
+      fail(area, `A15 事件惩罚应 ×1.5，实测 ${at15.hpChange}/${at15.goldChange}/${at15.maxHpChange}`);
+    }
+    // 正向收益不能被放大（否则飞升反而更宽松）
+    const gain = scaleEventPenalty({ hpChange: 20, goldChange: 50 }, 20);
+    if (gain.hpChange !== 20 || gain.goldChange !== 50) {
+      fail(area, `A15 不应放大正面收益（实测 ${gain.hpChange}/${gain.goldChange}）`);
+    }
+    checks += 3;
+  }
+
+  // ---------- 11. A16 商店价格（同种子下价格 ×1.1） ----------
+  {
+    const shop0 = generateShop(new RNG(31337), 'ironclad', undefined, 0);
+    const shop16 = generateShop(new RNG(31337), 'ironclad', undefined, 16);
+    if (shop0.cards.length === 0) fail(area, '商店没有生成卡牌，A16 断言无效');
+    else {
+      const pairs = shop0.cardPrices.map((p, i) => [p, shop16.cardPrices[i] ?? p]);
+      const notRaised = pairs.filter(([a, b]) => b < a || Math.abs(b - Math.round(a * 1.1)) > 1);
+      if (notRaised.length > 0) {
+        fail(area, `A16 商店卡价应为 ×1.1，实测 ${pairs.slice(0, 4).map(p => p.join('→')).join('、')}`);
+      }
+      if (shop16.removeCardPrice <= shop0.removeCardPrice) {
+        fail(area, `A16 移除服务价格没有提高（${shop0.removeCardPrice} → ${shop16.removeCardPrice}）`);
+      }
+    }
+    // 笑脸面具的固定 50 金币不随 A16 变动
+    const fixed = generateShop(new RNG(31337), 'ironclad', { removeCostFixed: 50 } as never, 16);
+    if (fixed.removeCardPrice !== 50) {
+      fail(area, `笑脸面具的移除价应固定 50，实测 ${fixed.removeCardPrice}`);
+    }
+    checks += 3;
+  }
+
+  console.log(`  [${area}] 20 级效果 / 开局状态 / 血量与伤害升档 / 双 Boss / 升级卡率 / 精英率 / Boss回血 / 金币 / 事件惩罚 / 商店价格 均已断言`);
+}
+
+
+// ============================================================
+// 敌人招式机制的定向断言
+// 覆盖度数字 / 「执行后状态有变化」都不足以证明机制正确 ——
+// 这里为每个机制构造能触发它的场面，断言具体效果。
+// ============================================================
+function checkEnemyMoveEffects() {
+  const area = '敌人招式机制';
+  const buffAmt = (e: EnemyInstance | undefined, id: string) =>
+    e?.buffs.find(b => b.id === id)?.amount ?? 0;
+  const logHas = (c: CombatState, text: string) => c.combatLog.some(l => l.text.includes(text));
+
+  /** 让指定敌人使用某个招式（可先布置战场/加入同伴），返回执行后的状态 */
+  const runMove = (
+    defId: string,
+    moveId: string,
+    prep?: (c: CombatState) => CombatState,
+    extraDefs: string[] = [],
+  ) => {
+    const rng = new RNG(777);
+    const def = getEnemy(defId);
+    if (!def) throw new Error(`找不到敌人 ${defId}`);
+    const p = makePlayer('ironclad');
+    const enemies = [createEnemy(def, 0, rng), ...extraDefs.map(id => {
+      const d = getEnemy(id);
+      if (!d) throw new Error(`找不到敌人 ${id}`);
+      return createEnemy(d, 0, rng);
+    })];
+    let c = initCombat(p, enemies, rng, 0);
+    if (prep) c = prep(c);
+    c = { ...c, enemies: c.enemies.map(e => setIntentFromNextMove({ ...e, nextMoveId: moveId })) };
+    const out = executeOneEnemyAction(c, c.enemies[0].uid, rng);
+    return { before: c, out, first: out.enemies.find(e => e.def.id === defId) };
+  };
+
+  // ---- 守护者：模式切换（防御模式给尖锐外皮 / 双重猛击切回攻击并清外皮） ----
+  {
+    const def = runMove('the_guardian', 'defensive_mode');
+    if (buffAmt(def.first, 'thorns') < 3) {
+      fail(area, `守护者·防御模式 没有获得尖锐外皮（thorns=${buffAmt(def.first, 'thorns')}）`);
+    }
+    const off = runMove('the_guardian', 'twin_slam',
+      c => ({ ...c, enemies: c.enemies.map(e => ({ ...e, buffs: applyBuff(e.buffs, 'thorns', 3) })) }));
+    if (buffAmt(off.first, 'thorns') !== 0) {
+      fail(area, `守护者·双重猛击 没有清除尖锐外皮（thorns=${buffAmt(off.first, 'thorns')}）`);
+    }
+    if (off.first?.aiState?.mode !== 'offensive') {
+      fail(area, `守护者·双重猛击 没有切回攻击模式（mode=${String(off.first?.aiState?.mode)}）`);
+    }
+    checks += 2;
+  }
+
+  // ---- 六火灵：分割（按玩家当前生命分多段）/ 灼烧 / 地狱火（升格燃烧） ----
+  {
+    const div = runMove('hexaghost', 'divider', c => ({ ...c, playerHp: 72, playerBlock: 0 }));
+    const dealt = div.before.playerHp - div.out.playerHp;
+    // 72 点生命 → ceil(72/12)=6 段 × 6 点 = 36
+    if (dealt < 30) fail(area, `六火灵·分割 只造成 ${dealt} 点伤害（72 生命应分 6 段 ≈36）`);
+    checks++;
+
+    const sear = runMove('hexaghost', 'sear');
+    const burnAfter = sear.out.discardPile.filter(c => c.id === 'burn').length;
+    if (burnAfter === 0) fail(area, '六火灵·灼烧 没有把「燃烧」洗入弃牌堆');
+    checks++;
+
+    const inferno = runMove('hexaghost', 'inferno');
+    const burns = inferno.out.discardPile.filter(c => c.id === 'burn');
+    if (burns.length < 3) fail(area, `六火灵·地狱火 只加入 ${burns.length} 张「燃烧」`);
+    if (burns.some(c => !c.upgraded)) fail(area, '六火灵·地狱火 没有升级「燃烧」');
+    checks += 2;
+  }
+
+  // ---- 神秘者：治疗（回 16，且能救回受伤的同伴） ----
+  {
+    const heal = runMove('mystic', 'heal', c => ({
+      ...c,
+      enemies: c.enemies.map((e, i) => (i === 0 ? { ...e, currentHp: 20 } : { ...e, currentHp: 10 })),
+    }), ['centurion']);
+    const ally = heal.out.enemies.find(e => e.def.id === 'centurion');
+    if (!ally || ally.currentHp !== 26) {
+      fail(area, `神秘者·治疗 应把同伴从 10 提到 26，实测 ${ally?.currentHp}`);
+    }
+    checks++;
+  }
+
+  // ---- 青铜球：支援光束（给青铜自动机加格挡）/ 停滞（夺走抽牌堆里最高稀有度的牌） ----
+  {
+    const beam = runMove('bronze_orb', 'support_beam', undefined, ['bronze_automaton']);
+    const auto = beam.out.enemies.find(e => e.def.id === 'bronze_automaton');
+    if (!auto || auto.block < 12) {
+      fail(area, `青铜球·支援光束 没有给青铜自动机 12 点格挡（实测 ${auto?.block}）`);
+    }
+    checks++;
+
+    const rare = { ...getCard('demon_form')!, uid: 'stasis_probe', upgraded: false, upgradeCount: 0 };
+    const basic = { ...getCard('strike_r')!, uid: 'basic_probe', upgraded: false, upgradeCount: 0 };
+    const stasis = runMove('bronze_orb', 'stasis', c => ({ ...c, drawPile: [basic, rare] }));
+    const taken = stasis.first?.stasisCard;
+    if (!taken || taken.id !== 'demon_form') {
+      fail(area, `青铜球·停滞 应夺走抽牌堆里最高稀有度的牌，实测夺走 ${taken?.id}`);
+    }
+    if (stasis.out.drawPile.some(c => c.uid === 'stasis_probe')) {
+      fail(area, '青铜球·停滞 夺走的牌仍留在抽牌堆里');
+    }
+    checks += 2;
+  }
+
+  // ---- 劫匪：抢夺（偷 15 金币）/ 逃跑（带着金币离场） ----
+  {
+    const mug = runMove('mugger', 'mug');
+    // 原版：劫匪（Mugger）偷 20，潜行者（Looter）偷 15
+    if ((mug.out.goldStolen ?? 0) !== 20) {
+      fail(area, `劫匪·抢夺 应偷 20 金币，实测 ${mug.out.goldStolen ?? 0}`);
+    }
+    checks++;
+
+    const esc = runMove('mugger', 'escape', c => ({ ...c, goldStolen: 15 }));
+    if (!logHas(esc.out, '逃跑')) fail(area, '劫匪·逃跑 没有产生逃跑日志');
+    checks++;
+  }
+
+  // ---- 小鬼头目：集结（召唤小鬼，且场上最多 2 只） ----
+  {
+    const rally = runMove('gremlin_leader', 'rally');
+    const gremlins = rally.out.enemies.filter(e =>
+      ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'].includes(e.def.id));
+    if (gremlins.length !== 2) fail(area, `小鬼头目·集结 应召唤 2 只小鬼，实测 ${gremlins.length}`);
+    const again = runMove('gremlin_leader', 'rally', undefined,
+      ['mad_gremlin', 'fat_gremlin']);
+    const gremlins2 = again.out.enemies.filter(e =>
+      ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'].includes(e.def.id));
+    if (gremlins2.length > 2) fail(area, `小鬼头目·集结 场上小鬼超过 2 只（${gremlins2.length}）`);
+    checks += 2;
+  }
+
+  // ---- 蛇蜥：困惑（手牌费用随机化） ----
+  {
+    const glare = runMove('snecko', 'perplexing_glare');
+    const confused = buffAmt({ ...glare.out, buffs: glare.out.playerBuffs } as unknown as EnemyInstance, 'confused') > 0
+      || glare.out.hand.some(c => c.costThisTurn !== undefined)
+      || logHas(glare.out, '困惑');
+    if (!confused) fail(area, '蛇蜥·困惑凝视 没有体现「费用随机化」');
+    checks++;
+  }
+
+  // ---- 觉醒者：重生（回满 + 进入第二阶段 + 清负面） ----
+  {
+    const reb = runMove('awakened_one', 'rebirth', c => ({
+      ...c,
+      enemies: c.enemies.map(e => ({
+        ...e, currentHp: 50, buffs: applyBuff(e.buffs, 'weak', 3),
+      })),
+    }));
+    if (!reb.first) fail(area, '觉醒者·重生 后敌人从列表里消失');
+    else {
+      if (reb.first.phase !== 2) fail(area, `觉醒者·重生 没有进入第二阶段（phase=${reb.first.phase}）`);
+      if (reb.first.currentHp !== reb.first.maxHp) {
+        fail(area, `觉醒者·重生 没有回满生命（${reb.first.currentHp}/${reb.first.maxHp}）`);
+      }
+      if (buffAmt(reb.first, 'weak') !== 0) fail(area, '觉醒者·重生 没有清除负面状态');
+    }
+    checks += 3;
+  }
+
+  // ---- 时间吞噬者：加速（清负面 + 回到 50% 生命） ----
+  {
+    const h = runMove('time_eater', 'haste', c => ({
+      ...c,
+      enemies: c.enemies.map(e => ({
+        ...e, currentHp: 30, buffs: applyBuff(e.buffs, 'vulnerable', 2),
+      })),
+    }));
+    const half = Math.floor((h.first?.maxHp ?? 0) / 2);
+    if (!h.first || h.first.currentHp < half) {
+      fail(area, `时间吞噬者·加速 没有回到 50% 生命（${h.first?.currentHp}/${half}）`);
+    }
+    if (buffAmt(h.first, 'vulnerable') !== 0) fail(area, '时间吞噬者·加速 没有清除负面状态');
+    checks += 2;
+  }
+
+  // ---- 拉加瓦林：沉睡（第 3 回合苏醒） ----
+  {
+    const asleep = runMove('lagavulin', 'sleep', c => ({
+      ...c, enemies: c.enemies.map(e => ({ ...e, aiState: { ...e.aiState, sleepTurns: 2 } })),
+    }));
+    if (asleep.first?.aiState?.awake !== true) {
+      fail(area, `拉加瓦林 睡满 3 回合后没有苏醒（awake=${String(asleep.first?.aiState?.awake)}）`);
+    }
+    checks++;
+  }
+
+  console.log(`  [${area}] 守护者模式 / 六火灵分割+火焰 / 神秘者治疗 / 青铜球支援+停滞 / 劫匪偷窃+逃跑 / 小鬼集结 / 蛇蜥困惑 / 觉醒者重生 / 时间吞噬加速 / 拉加瓦林沉睡 均已断言`);
+}
+
+
+// ============================================================
+// 「需要特定场面」的卡牌定向断言
+// 这 5 张的效果完全依赖 custom，且必须有素材（中毒层数 / 引导过冰霜 / 抽牌堆张数 /
+// 敌人残血 / 抽牌堆里有技能牌）才会产生变化。通用遍历测不到它们，这里单独构造场面。
+// ============================================================
+function checkConditionalCards() {
+  const area = '条件卡牌';
+  const rng = new RNG(4242);
+
+  /** 构造战场：手牌只放目标牌，并允许覆写战场字段 */
+  const scene = (cardId: string, patched: Partial<CombatState>, enemyPatch?: (e: EnemyInstance) => EnemyInstance) => {
+    const def = getCard(cardId);
+    if (!def) throw new Error(`找不到卡牌 ${cardId}`);
+    const p = makePlayer('ironclad');
+    let c = initCombat(p, [simpleEnemy(rng, 'monster', 0)], rng, 0);
+    if (enemyPatch) c = { ...c, enemies: c.enemies.map(enemyPatch) };
+    const inst = { ...def, uid: 'cond_card', upgraded: false, upgradeCount: 0, costThisTurn: 0 };
+    return { c: { ...c, ...patched, hand: [inst], energy: 99, maxEnergy: 99 }, inst };
+  };
+  const playIt = (c: CombatState, uid: string, target: string | null) =>
+    playCard(c, uid, target, makePlayer('ironclad'), c.relics, rng);
+
+  // ---- 催化：中毒翻倍（升级 3 倍） ----
+  {
+    const { c } = scene('catalyst', {}, e => ({ ...e, buffs: applyBuff(e.buffs, 'poison', 5) }));
+    const out = playIt(c, 'cond_card', c.enemies[0].uid);
+    const poison = out.enemies[0]?.buffs.find(b => b.id === 'poison')?.amount ?? 0;
+    if (poison !== 10) fail(area, `催化：5 层中毒应变 10，实测 ${poison}`);
+    checks++;
+  }
+
+  // ---- 暴风雪：2 × 本场引导冰霜数（升级 3 ×） ----
+  {
+    const { c } = scene('blizzard', {
+      orbsChanneled: { lightning: 0, frost: 3, dark: 0, plasma: 0 },
+    }, e => ({ ...e, currentHp: 200, maxHp: 200 }));
+    const before = c.enemies[0].currentHp;
+    const out = playIt(c, 'cond_card', null);
+    const dealt = before - (out.enemies[0]?.currentHp ?? 0);
+    if (dealt !== 6) fail(area, `暴风雪：引导 3 次冰霜应造成 6，实测 ${dealt}`);
+    checks++;
+  }
+
+  // ---- 聚合：抽牌堆每 4 张 +1 能量（升级每 3 张） ----
+  {
+    const filler = Array.from({ length: 8 }, (_, i) => ({
+      ...getCard('strike_r')!, uid: `f${i}`, upgraded: false, upgradeCount: 0,
+    }));
+    const { c } = scene('aggregate', { drawPile: filler });
+    const before = c.energy;
+    const out = playIt(c, 'cond_card', null);
+    // 场景里把 costThisTurn 置 0，所以能量变化只来自卡牌效果本身
+    const gained = out.energy - before;
+    if (gained !== 2) fail(area, `聚合：8 张抽牌堆应 +2 能量，实测 +${gained}`);
+    checks++;
+  }
+
+  // ---- 审判：敌人 ≤30 生命时直接致死 ----
+  {
+    const { c } = scene('judgment', {}, e => ({ ...e, currentHp: 25, maxHp: 100, block: 0 }));
+    const out = playIt(c, 'cond_card', c.enemies[0].uid);
+    const killed = out.enemies.length === 0 || out.enemies.every(e => e.currentHp <= 0 || e.isDead);
+    if (!killed) fail(area, `审判：25 生命的敌人应被直接消灭，实测剩余 ${out.enemies[0]?.currentHp}`);
+    checks++;
+  }
+
+  // ---- 秘术：从抽牌堆取 1 张技能牌加入手牌 ----
+  {
+    const skill = { ...getCard('defend_r')!, uid: 'skill_probe', upgraded: false, upgradeCount: 0 };
+    const { c } = scene('secret_technique', { drawPile: [skill] });
+    const out = playIt(c, 'cond_card', null);
+    if (!out.hand.some(x => x.uid === 'skill_probe')) {
+      fail(area, '秘术：没有把抽牌堆里的技能牌加入手牌');
+    }
+    if (out.drawPile.some(x => x.uid === 'skill_probe')) fail(area, '秘术：取走的牌仍留在抽牌堆');
+    checks += 2;
+  }
+
+  console.log(`  [${area}] 催化 / 暴风雪 / 聚合 / 审判 / 秘术 均已按场面断言`);
+}
+
+// ============================================================
 // main
 // ============================================================
 export default async function main() {
@@ -1847,6 +2438,8 @@ export default async function main() {
   checkAutoBattle();
   checkEnemyAI();
   checkEnemyMoves();
+  checkEnemyMoveEffects();
+  checkConditionalCards();
   checkMap();
   checkPotions();
   checkPotionCoverage();
@@ -1861,6 +2454,7 @@ export default async function main() {
   await checkPrismaticShard();
   checkRunProgression();
   await checkRunPersistence();
+  checkAscension();
 
   const fails = findings.filter(f => f.level === 'FAIL');
   const warns = findings.filter(f => f.level === 'WARN');

@@ -61,7 +61,6 @@ export interface CardEffect {
   vulnerable?: number;
   weak?: number;
   frail?: number;
-  poisoned?: number;          // 给敌人施加中毒
   poison?: number;            // 别名
   artifact?: number;
   buffer?: number;
@@ -87,7 +86,6 @@ export interface CardEffect {
   channelDark?: number;
   channelPlasma?: number;
   evoke?: boolean;             // 立即引发最右侧能量球
-  evokeOrder?: 'first' | 'last';
   // 姿态（观者）
   enterStance?: StanceId;
   // 全局
@@ -100,7 +98,6 @@ export interface CardEffect {
   // 力量倍率（Heavy Blade 等）
   strengthMultiplier?: number;
   // 升级后是否改变目标
-  upgradeTargetsAll?: boolean;
 }
 
 export interface CardDef {
@@ -186,6 +183,8 @@ export type BuffId =
   | 'might'
   | 'focus_down'
   | 'no_block'
+  | 'hex'              // 六芒诅咒：打出非攻击牌时把「虚无」洗入抽牌堆
+  | 'confused'         // 困惑：抽到的牌费用随机化为 0-3
   // 敌人专用
   | 'angry'
   | 'curl_up'
@@ -291,7 +290,18 @@ export interface EnemyDef {
   id: string;
   name: string;
   maxHp: [number, number];     // StS HP 范围
-  hpRange?: [number, number];  // ascension 调整
+  hpRange?: [number, number];  // ascension 调整（A7+/A8+/A9+ 生效，见 engine/ascension.ts）
+  /**
+   * 覆盖飞升档位判定。默认按 isBoss/isElite 推断，但 Boss 战的同伴与召唤物
+   * （多努的德卡、收藏家的火炬头、青铜自动机的青铜球、爬虫法师的匕首）血量是按
+   * Boss 档写的，必须显式声明 'boss'，否则会在 A7 就提前启用。
+   */
+  ascTier?: 'monster' | 'elite' | 'boss';
+  /**
+   * 该敌人在对应飞升档（普通怪 A2+/精英 A3+/Boss A4+）下的伤害加成覆盖值。
+   * 不填则用 engine/ascension.ts 的类型默认值（原版是逐招式定义的，这里是可覆盖的近似）。
+   */
+  ascDamageBonus?: number;
   moves: EnemyMove[];
   // AI 模式
   aiType?: 'random' | 'sequential' | 'pattern' | 'custom';
@@ -312,6 +322,8 @@ export interface EnemyDef {
   startBuffs?: {
     strength?: number; dexterity?: number; artifact?: number;
     regen?: number; thorns?: number; platedArmor?: number;
+    /** 愤怒：每次受到伤害时获得等量力量的层数（疯狂小鬼） */
+    angry?: number;
   };
   /** 开局自带的格挡（球形守卫 40） */
   startBlock?: number;
@@ -337,6 +349,8 @@ export interface EnemyInstance {
   phase: number;
   // 自定义状态（用于 AI）
   aiState?: Record<string, number | string | boolean>;
+  /** 青铜球「停滞」夺走的牌：该敌人死亡时归还到玩家弃牌堆 */
+  stasisCard?: CardInstance;
 }
 
 // -------------------- 遗物 --------------------
@@ -375,26 +389,12 @@ export interface RelicEffect {
   thorns?: number;
   // 触发式
   blockPerTurn?: number;
-  strengthOnKill?: number;
-  healOnKill?: number;
   healPerTurn?: number;
-  energyOnKill?: boolean;
   poisonOnAttack?: number;
-  vulnerableOnAttack?: number;
-  weakOnAttack?: number;
-  strengthOnAttack?: number;
-  // 经济
-  goldMultiplier?: number;
-  goldPerTurn?: number;
-  goldOnKill?: number;
-  // 卡牌相关
-  cardCostReduction?: number;
-  firstAttackDouble?: boolean;
-  // 其他
+  // 数值类（由 RelicFlags / applyRelicOnAcquire 消费）
   maxHpBonus?: number;
   hpPerRest?: number;
   potionSlotsBonus?: number;
-  critChance?: number;
   // 自定义
   custom?: string;
   counter?: number;
@@ -434,7 +434,6 @@ export interface PotionEffect {
   damage?: number;            // 直伤（如爆炸药水）
   draw?: number;
   cure?: boolean;              // 移除自身所有 debuff
-  cardReward?: boolean;        // 获得一张牌（如五彩药水）
   strengthDown?: number;
   dexterityDown?: number;
   // 能量球
@@ -557,6 +556,8 @@ export interface CombatState {
   mantra: number;                // 诵经层数
   // 角色信息（用于回合开始时获取角色参数）
   characterId: CharacterId;
+  /** 本场战斗的飞升等级（A0–A20）。伤害升档等规则由 engine/ascension.ts 统一解析 */
+  ascension: number;
   // 每回合抽牌加成（遗物如巨蛇之戒：常驻 +N）
   drawPerTurnBonus: number;
   // 仅第一回合生效的额外抽牌（蛇戒/准备袋：原版是「战斗开始额外抽 2 张」）
@@ -566,7 +567,6 @@ export interface CombatState {
   // 每回合最多可打出的牌数（天鹅绒项圈=6；Infinity 表示不限）
   maxCardsPerTurn: number;
   // 需要调用方补抽牌时，记录「抽牌动机」用于日志
-  pendingRelicDrawReason?: string;
   // 视觉/动画状态
   animating: boolean;
   pendingAction: PendingAction | null;
@@ -581,6 +581,11 @@ export interface CombatState {
   damageDealtThisCombat: number;
   damageTakenThisCombat: number;
   goldGainedThisCombat: number;
+  /**
+   * 本场被「小偷」类敌人偷走且尚未夺回的金币。
+   * 敌人逃跑则永久失去；敌人在战斗中死亡则归还（见 sweepDeadEnemies）。
+   */
+  goldStolen: number;
   // 回合开始的"上一回合手牌保留"等
   retainedHand: CardInstance[];
   // 玩家遗物快照（用于战斗中触发 on_play_card/on_kill/on_take_damage/turn_start 等）
@@ -695,6 +700,8 @@ export type GamePhase =
   | 'boss_victory';
 
 export interface GameState {
+  /** 跑局种子的展示形态：玩家输入的字符串，或自动生成时的数字字符串 */
+  seedLabel: string;
   phase: GamePhase;
   seed: number;
   act: number;            // 1-3
@@ -709,7 +716,8 @@ export interface GameState {
   eventSelect: EventSelectState | null;
   eventResult: EventResult | null;
   // 奖励
-  rewardCards: CardDef[];
+  /** 卡牌奖励：用实例而非定义，因为需要携带「已是升级版」的标记（A12 影响升级卡出现率） */
+  rewardCards: CardInstance[];
   rewardRelic: RelicDef | null;
   rewardGold: number;
   rewardPotion: PotionDef | null;

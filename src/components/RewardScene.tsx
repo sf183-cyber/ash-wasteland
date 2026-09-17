@@ -1,6 +1,6 @@
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
-import type { CardDef } from '../types';
+import type { CardInstance } from '../types';
 
 const RARITY_COLORS: Record<string, string> = {
   basic: '#bdc3c7',
@@ -125,8 +125,10 @@ export function RewardScene() {
   );
 }
 
-function RewardCard({ card, onPick, small }: { card: CardDef; onPick: () => void; small?: boolean }) {
+function RewardCard({ card, onPick, small }: { card: CardInstance; onPick: () => void; small?: boolean }) {
   const color = RARITY_COLORS[card.rarity] || RARITY_COLORS.common;
+  // 升级卡显示升级后的描述与数值（第二幕起有概率直接刷出升级卡，A12 会减半）
+  const desc = card.upgraded ? (card.upgradedDescription ?? card.description) : card.description;
   return (
     <button
       className={`${small ? 'sts-shop-card w-24 h-32' : 'w-32 h-44'} rounded-md border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 transition-all`}
@@ -134,11 +136,15 @@ function RewardCard({ card, onPick, small }: { card: CardDef; onPick: () => void
       onClick={onPick}
     >
       <div className="flex justify-between items-center mb-1">
-        <span className="text-xs font-bold bg-blue-600 px-1.5 rounded">{card.cost}</span>
+        <span className="text-xs font-bold bg-blue-600 px-1.5 rounded">
+          {card.upgraded ? (card.costOverrideOnUpgrade ?? card.cost) : card.cost}
+        </span>
         <span className="text-[9px] text-gray-400">{card.rarity}</span>
       </div>
-      <div className="text-xs font-bold mb-1">{card.name}</div>
-      <div className="text-[9px] text-gray-300 flex-1 overflow-hidden">{card.description}</div>
+      <div className={`text-xs font-bold mb-1 ${card.upgraded ? 'text-green-400' : ''}`}>
+        {card.name}{card.upgraded ? '+' : ''}
+      </div>
+      <div className="text-[9px] text-gray-300 flex-1 overflow-hidden">{desc}</div>
       <div className="text-[8px] text-gray-500 mt-1">{card.type}</div>
     </button>
   );

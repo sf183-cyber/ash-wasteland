@@ -1,6 +1,7 @@
 // 战斗场景 - 杀戮尖塔原版布局
 // 布局：顶部 HUD / 中央战场（左角色右敌人）/ 左下能量球 / 右下结束按钮 / 底部弧形手牌
 import { useState, useRef, useEffect } from 'react';
+import { ANIM } from '../constants/anim';
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { Card } from './Card';
@@ -64,7 +65,7 @@ export function CombatScene() {
         ...prev,
         [enemyUid]: (prev[enemyUid] ?? []).filter(p => p.id !== id),
       }));
-    }, 1000);
+    }, ANIM.popupLifetime);
   };
 
   // 添加玩家飘字
@@ -73,7 +74,7 @@ export function CombatScene() {
     setPlayerPopups(prev => [...prev, { id, text, color }]);
     setTimeout(() => {
       setPlayerPopups(prev => prev.filter(p => p.id !== id));
-    }, 1000);
+    }, ANIM.popupLifetime);
   };
 
   // 追踪敌人对玩家造成的伤害/格挡消耗/Debuff，显示对应飘字
@@ -245,7 +246,7 @@ export function CombatScene() {
       playCardFromHand(selectedCard, enemyUid);
       setSelectedCard(null);
       setTargetingMode('none');
-      setTimeout(() => setAttackingEnemyId(null), 300);
+      setTimeout(() => setAttackingEnemyId(null), ANIM.attackerLunge);
       // 触发卡牌使用特效
       if (card) triggerCardEffect(card, enemyUid);
     }
@@ -297,7 +298,7 @@ export function CombatScene() {
       if (targetEnemyUid) {
         setSlashEffects(prev => ({ ...prev, [targetEnemyUid]: now }));
         for (let i = 0; i < hits; i++) {
-          setTimeout(() => pushEnemyPopup(targetEnemyUid, `-${dmg}`, '#ff6b4a', hits >= 3), i * 120);
+          setTimeout(() => pushEnemyPopup(targetEnemyUid, `-${dmg}`, '#ff6b4a', hits >= 3), i * ANIM.multiHitPopupGap);
         }
       } else {
         // 全体攻击
@@ -306,7 +307,7 @@ export function CombatScene() {
         setSlashEffects(all);
         combat.enemies.forEach(en => {
           for (let i = 0; i < hits; i++) {
-            setTimeout(() => pushEnemyPopup(en.uid, `-${dmg}`, '#ff6b4a', false), i * 120);
+            setTimeout(() => pushEnemyPopup(en.uid, `-${dmg}`, '#ff6b4a', false), i * ANIM.multiHitPopupGap);
           }
         });
       }
@@ -383,7 +384,7 @@ export function CombatScene() {
     longPressTimer.current = setTimeout(() => {
       discardPotion(index);
       SFX.cancel();
-    }, 500);
+    }, ANIM.longPressMs);
   };
 
   const handlePotionTouchEnd = () => {

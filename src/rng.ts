@@ -57,3 +57,19 @@ export class RNG {
 export function generateSeed(): number {
   return Math.floor(Math.random() * 2147483647);
 }
+
+/**
+ * 把玩家输入的种子字符串稳定地映射成数值种子（FNV-1a 32 位）。
+ * 用途：原版「Set Seed」——同一字符串 + 同一角色/飞升 = 同一张地图与同一串随机结果。
+ * 纯字符串种子没有平台差异，比直接 parseInt 更接近原版（原版种子是字母数字混排）。
+ */
+export function seedFromLabel(label: string): number {
+  const text = label.trim().toUpperCase();
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  // 落到 1..2147483646，与 generateSeed 的值域保持一致
+  return (hash % 2147483646) + 1;
+}

@@ -6,6 +6,10 @@ export function VictoryScene() {
   const goToCharacterSelect = useGame(s => s.goToCharacterSelect);
   const act = useGame(s => s.act);
   const isMobile = useIsMobile();
+  const seedLabel = useGame(s => s.seedLabel);
+  const startGame = useGame(s => s.startGame);
+  const character = useGame(s => s.player.character);
+  const ascension = useGame(s => s.ascension);
 
   return (
     <div className="w-screen h-screen flex flex-col items-center justify-center" style={{ background: 'radial-gradient(ellipse at center, #2a4e2a 0%, #1a2e1a 100%)' }}>
@@ -16,12 +20,22 @@ export function VictoryScene() {
       <p className="text-white mb-1 text-sm">你征服了杀戮尖塔！</p>
       <p className="text-gray-400 mb-1 text-sm">完成 Act {act}</p>
       <p className={`${isMobile ? 'text-lg' : 'text-2xl'} text-yellow-300 mb-5`}>最终分数: {score}</p>
-      <button
-        className="px-6 py-2 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold"
-        onClick={goToCharacterSelect}
-      >
-        返回主菜单
-      </button>
+      <div className="flex gap-3 items-center">
+        <button
+          className="px-6 py-2 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold"
+          onClick={goToCharacterSelect}
+        >
+          返回主菜单
+        </button>
+        {seedLabel && (
+          <button
+            className="sts-retry-seed px-4 py-2 bg-black/40 hover:bg-black/60 text-gray-200 rounded border border-gray-600 text-sm"
+            onClick={() => startGame(character, ascension, seedLabel)}
+          >
+            同种子重来（{seedLabel}）
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -32,6 +46,10 @@ export function DefeatScene() {
   const act = useGame(s => s.act);
   const goToCharacterSelect = useGame(s => s.goToCharacterSelect);
   const isMobile = useIsMobile();
+  const seedLabel = useGame(s => s.seedLabel);
+  const startGame = useGame(s => s.startGame);
+  const character = useGame(s => s.player.character);
+  const ascension = useGame(s => s.ascension);
 
   return (
     <div className="w-screen h-screen flex flex-col items-center justify-center" style={{ background: 'radial-gradient(ellipse at center, #4e2a2a 0%, #2e1a1a 100%)' }}>
@@ -41,12 +59,22 @@ export function DefeatScene() {
       </h1>
       <p className="text-white mb-1 text-sm">Act {act} · 楼层 {floor}</p>
       <p className={`${isMobile ? 'text-lg' : 'text-2xl'} text-gray-300 mb-5`}>分数: {score}</p>
-      <button
-        className="px-6 py-2 bg-red-800 hover:bg-red-700 text-white rounded font-bold"
-        onClick={goToCharacterSelect}
-      >
-        再来一次
-      </button>
+      <div className="flex gap-3 items-center">
+        <button
+          className="px-6 py-2 bg-red-800 hover:bg-red-700 text-white rounded font-bold"
+          onClick={goToCharacterSelect}
+        >
+          再来一次
+        </button>
+        {seedLabel && (
+          <button
+            className="sts-retry-seed px-4 py-2 bg-black/40 hover:bg-black/60 text-gray-200 rounded border border-gray-600 text-sm"
+            onClick={() => startGame(character, ascension, seedLabel)}
+          >
+            同种子重来（{seedLabel}）
+          </button>
+        )}
+      </div>
     </div>
   );
 }

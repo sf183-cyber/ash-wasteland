@@ -731,6 +731,14 @@ export interface GameState {
   pendingRelicPickup: RelicPickupState | null;
   pickedRewards: RewardPickState;
   ascension: number;
+  /**
+   * 本幕已进入的普通战斗次数。原版规则：每幕前 N 场从 Easy Pool 抽，
+   * 其余从 Hard Pool 抽（N = 1 幕 3 场 / 2、3 幕各 2 场）。
+   * 只统计普通战（monster 节点），精英与 Boss 不计入。
+   */
+  combatsThisAct: number;
+  /** 上一场普通战的族群标签（原版「不连续同类」规则用），无则 null */
+  lastEncounterTag: 'louse' | 'slime' | 'gremlin' | 'thief' | null;
   // 商店
   shopState: ShopState | null;
   // 战斗结果

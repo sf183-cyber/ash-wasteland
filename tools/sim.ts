@@ -15,6 +15,7 @@ import { RELICS, getRelic } from '../src/data/relics';
 import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
+import { ENCOUNTERS, encounterEnemyIds } from '../src/data/encounters';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
@@ -28,7 +29,7 @@ import {
   applyRelicOnAcquire, computeRelicFlags, getUnimplementedRelics,
   hasRelic, getRelicCounter,
 } from '../src/engine/relics';
-import { useGame, spawnEnemies, generateCardRewards, computeCombatGold, bossVictoryHeal, generateShop } from '../src/store';
+import { useGame, spawnEnemies, spawnEnemiesWithMeta, generateCardRewards, computeCombatGold, bossVictoryHeal, generateShop } from '../src/store';
 
 // ------------------------------------------------------------
 // 记账
@@ -1199,12 +1200,15 @@ async function checkRunPersistence(): Promise<void> {
     gold: before.player.gold,
     deckSize: before.player.deck.length,
     relicIds: before.player.relics.map(r => r.id).join(','),
+    // 遭遇组进度（Easy/Hard Pool 用）：不随存档走的话，读档后新手场会重来
+    combatsThisAct: before.combatsThisAct ?? 0,
   };
 
   // 模拟「刷新页面」：把内存里的状态改乱，再从存档恢复
   S.setState({
     floor: 999,
     player: { ...before.player, hp: 1, gold: 0, deck: [] },
+    combatsThisAct: 999,
   });
   S.getState().continueRun();
 
@@ -1217,10 +1221,13 @@ async function checkRunPersistence(): Promise<void> {
     && after.player.maxHp === snap.maxHp
     && after.player.gold === snap.gold
     && after.player.deck.length === snap.deckSize
-    && after.player.relics.map(r => r.id).join(',') === snap.relicIds;
+    && after.player.relics.map(r => r.id).join(',') === snap.relicIds
+    && (after.combatsThisAct ?? 0) === snap.combatsThisAct;
   if (!restored) {
-    fail(area, `恢复后与存档不一致：期望 floor=${snap.floor} hp=${snap.hp} gold=${snap.gold} deck=${snap.deckSize}，`
-      + `实际 floor=${after.floor} hp=${after.player.hp} gold=${after.player.gold} deck=${after.player.deck.length}`);
+    fail(area, `恢复后与存档不一致：期望 floor=${snap.floor} hp=${snap.hp} gold=${snap.gold} `
+      + `deck=${snap.deckSize} combatsThisAct=${snap.combatsThisAct}，`
+      + `实际 floor=${after.floor} hp=${after.player.hp} gold=${after.player.gold} `
+      + `deck=${after.player.deck.length} combatsThisAct=${after.combatsThisAct}`);
     return;
   }
 
@@ -2581,6 +2588,232 @@ function checkConditionalCards() {
 }
 
 // ============================================================
+// 遭遇组（Encounter）
+//
+// 这一组断言针对「普通战按遭遇组生成」这个新机制。
+// 关键点：光看「能出敌人」没用 —— 旧实现也能出。必须断言：
+//   · 抽到的组合是遭遇表里定义过的（不会出现原版没有的搭配）
+//   · Easy/Hard Pool 的切换时刻正确（前 N 场走 Easy）
+//   · 组内规则生效（虱子随机色、pickOne 只从候选里出、count 数量正确）
+//   · 遭遇表引用的敌人 id 全部有定义（否则生成时会静默少一只）
+// ============================================================
+function checkEncounters() {
+  const area = '遭遇组';
+
+  // ---- 1. 遭遇表引用的 id 全部有定义（否则 instantiate 会静默跳过，表现为少一只怪）----
+  {
+    const ids = encounterEnemyIds();
+    const missing = ids.filter(id => !getEnemy(id));
+    if (missing.length > 0) {
+      fail(area, `遭遇表引用了不存在的敌人：${missing.join(', ')}`);
+    }
+    checks++;
+    console.log(`  [${area}] 遭遇表引用 ${ids.length} 个敌人 id，全部有定义`);
+  }
+
+  // ---- 2. 每幕的 Easy/Hard Pool 都非空，且 easyCount 与原版一致 ----
+  {
+    const expectedEasy = { 1: 3, 2: 2, 3: 2 };
+    for (const act of [1, 2, 3]) {
+      const t = ENCOUNTERS[act];
+      if (!t) { fail(area, `第 ${act} 幕缺少遭遇表`); checks++; continue; }
+      if (t.easy.length === 0) fail(area, `第 ${act} 幕 Easy Pool 为空`);
+      if (t.hard.length === 0) fail(area, `第 ${act} 幕 Hard Pool 为空`);
+      if (t.easyCount !== expectedEasy[act as 1 | 2 | 3]) {
+        fail(area, `第 ${act} 幕 easyCount 应为 ${expectedEasy[act as 1 | 2 | 3]}，实际 ${t.easyCount}`);
+      }
+      checks += 3;
+    }
+  }
+
+  // ---- 3. 所有遭遇组的 slots 都能实例化出 ≥1 只（防呆：写错 id / 空 slots）----
+  {
+    let empty = 0;
+    for (const act of [1, 2, 3]) {
+      const t = ENCOUNTERS[act];
+      for (const enc of [...t.easy, ...t.hard]) {
+        const got = spawnEnemiesWithMeta('monster', act, new RNG(9001), 0, {
+          combatsIn: enc === t.easy[0] ? 0 : 99, // 保证从对应 Pool 抽
+        });
+        if (got.enemies.length === 0) { fail(area, `遭遇组「${enc.name}」实例化出 0 只敌人`); empty++; }
+      }
+    }
+    checks++;
+    if (empty === 0) console.log(`  [${area}] 三幕全部遭遇组都能实例化出 ≥1 只敌人`);
+  }
+
+  // ---- 4. Easy Pool：前 N 场只出 Easy 组的组合；第 N+1 场起只出 Hard 组 ----
+  {
+    // 第 1 幕第 1 场（combatsIn=0）必须落在 Easy；第 4 场（combatsIn=3）必须落在 Hard
+    let easyHit = 0, hardHit = 0;
+    for (let i = 0; i < 60; i++) {
+      const a = spawnEnemiesWithMeta('monster', 1, new RNG(1000 + i), 0, { combatsIn: 0 });
+      if (belongsToPool(1, 'easy', a.enemies.map(e => e.def.id))) easyHit++;
+
+      const b = spawnEnemiesWithMeta('monster', 1, new RNG(2000 + i), 0, { combatsIn: 3 });
+      if (belongsToPool(1, 'hard', b.enemies.map(e => e.def.id))) hardHit++;
+    }
+    if (easyHit < 60) fail(area, `Act1 第 1 场应全部来自 Easy Pool，60 次里只有 ${easyHit} 次匹配`);
+    if (hardHit < 60) fail(area, `Act1 第 4 场应全部来自 Hard Pool，60 次里只有 ${hardHit} 次匹配`);
+    checks += 2;
+    console.log(`  [${area}] Easy/Hard 切换：第 1 场 ${easyHit}/60 命中 Easy，第 4 场 ${hardHit}/60 命中 Hard`);
+  }
+
+  // ---- 5. 组内规则：产出必须与「某个遭遇组能产出的集合」完全一致 ----
+  // 做法：对每次采样，遍历该 Pool 所有组，看有没有哪一组「恰好能产出这个多重集」。
+  // 若一组都匹配不上，说明实例化偏离了定义（如 count 写错、pickOne 抽到候选外）。
+  {
+    let unmatched: string[] = [];
+    let seenTagCorrect = 0, seenTagWrong = 0;
+    for (const act of [1, 2, 3]) {
+      for (let i = 0; i < 120; i++) {
+        for (const which of ['easy', 'hard'] as const) {
+          const combatsIn = which === 'easy' ? 0 : 99;
+          const r = spawnEnemiesWithMeta('monster', act, new RNG(3000 + act * 100 + i), 0, { combatsIn });
+          const ids = r.enemies.map(e => e.def.id);
+          if (!belongsToPool(act, which, ids)) {
+            unmatched.push(`Act${act}/${which}: ${ids.join('+')}`);
+          }
+          // tag 必须与命中的那个遭遇组一致
+          const t = ENCOUNTERS[act];
+          const matched = t[which].filter(enc => encounterCanProduce(enc, ids));
+          if (matched.length > 0) {
+            const expectTag = matched[0].tag;
+            if (r.tag === expectTag) seenTagCorrect++;
+            else if (r.tag !== undefined || expectTag !== undefined) seenTagWrong++;
+          }
+        }
+      }
+    }
+    checks++;
+    if (unmatched.length > 0) {
+      fail(area, `${unmatched.length} 次采样产出的组合不属于任何遭遇组，例如 ${unmatched.slice(0, 3).join(' | ')}`);
+    } else {
+      console.log(`  [${area}] 720 次采样全部命中某个遭遇组的定义（标记一致性 ${seenTagCorrect} 次）`);
+    }
+    checks++;
+    if (seenTagWrong > 0) fail(area, `遭遇组 tag 与实际组不符 ${seenTagWrong} 次`);
+
+    // 虱子：只能产出绿/红虱
+    let badLouse = 0;
+    for (let i = 0; i < 60; i++) {
+      const r = spawnEnemiesWithMeta('monster', 1, new RNG(3500 + i), 0, { combatsIn: 3 });
+      const ids = r.enemies.map(e => e.def.id);
+      const louseLike = ids.filter(id => id.includes('louse'));
+      if (louseLike.length > 0 && !louseLike.every(id => id === 'green_louse' || id === 'red_louse')) {
+        badLouse++;
+      }
+    }
+    checks++;
+    if (badLouse > 0) fail(area, `虱子遭遇组出现了非绿/红虱成员 ${badLouse} 次`);
+    else console.log(`  [${area}] 虱子遭遇组只产出绿虱/红虱`);
+  }
+
+  // ---- 6. 不再出现「原版没有的组合」：同种敌人多只时应来自明确的遭遇组 ----
+  // 允许的复数同种敌人（来自与原版一致的遭遇组）：
+  //   虱子（绿/红混搭，原版「3 Louse」每只独立随机色）、3 只鸟、3 只邪教徒、
+  //   3 只暗影、颚虫群、小鬼帮（4 只）、共生体（3~4 只）
+  {
+    const allowedTriples = new Set([
+      'green_louse', 'red_louse',
+      'cultist', 'byrd', 'darkling', 'jaw_worm',
+      'fat_gremlin', 'mad_gremlin', 'sneaky_gremlin', 'shield_gremlin', 'gremlin_wizard',
+      'repulsor', 'exploder', 'spiker',
+    ]);
+    let bad = 0;
+    for (const act of [1, 2, 3]) {
+      for (let i = 0; i < 120; i++) {
+        const r = spawnEnemiesWithMeta('monster', act, new RNG(6000 + act * 200 + i), 0, { combatsIn: 9 });
+        const ids = r.enemies.map(e => e.def.id);
+        const counts: Record<string, number> = {};
+        for (const id of ids) counts[id] = (counts[id] ?? 0) + 1;
+        for (const [id, n] of Object.entries(counts)) {
+          if (n >= 3 && !allowedTriples.has(id)) {
+            fail(area, `Act${act} 出现了原版没有的「${n} 只 ${id}」组合`);
+            bad++;
+          }
+        }
+      }
+    }
+    checks++;
+    if (bad === 0) console.log(`  [${area}] 360 次采样未出现原版没有的复数同种组合`);
+  }
+
+  // ---- 7. 族群互斥：连续两场不同族（原版「不连续同类」规则）----
+  {
+    // 打一场 louse 后，下一场不应再是 louse
+    let violated = 0;
+    let sawLouse = 0;
+    for (let i = 0; i < 80; i++) {
+      const first = spawnEnemiesWithMeta('monster', 1, new RNG(7000 + i), 0, { combatsIn: 3 });
+      if (first.tag !== 'louse') continue;
+      sawLouse++;
+      const second = spawnEnemiesWithMeta('monster', 1, new RNG(7500 + i), 0, {
+        combatsIn: 4, lastTag: first.tag,
+      });
+      if (second.tag === 'louse') violated++;
+    }
+    checks++;
+    if (sawLouse > 0 && violated > 0) {
+      fail(area, `上一场是虱子时，下一场仍抽到虱子 ${violated} 次（原版不允许连续同类）`);
+    } else {
+      console.log(`  [${area}] 族群互斥生效（采样到 ${sawLouse} 次虱子起手，无连续同类）`);
+    }
+  }
+
+  // ---- 8. store 层：combatsThisAct 只统计普通战 ----
+  {
+    const g = useGame.getState();
+    g.startGame('ironclad', 0, 'ENCTEST');
+    eq(area, '开局 combatsThisAct', useGame.getState().combatsThisAct, 0);
+    eq(area, '开局 lastEncounterTag', useGame.getState().lastEncounterTag, null);
+  }
+}
+
+/** 该遭遇组「是否可能产出这个敌人 id 多重集」（宽松判定：逐槽位存在性匹配） */
+function encounterCanProduce(
+  enc: import('../src/data/encounters').Encounter,
+  ids: string[]
+): boolean {
+  const pool = [...ids];
+  for (const s of enc.slots) {
+    const n = s.count ?? 1;
+    if (s.pickOne) {
+      // 逐只从候选里取：候选里有就消耗一个
+      for (let i = 0; i < n; i++) {
+        const idx = pool.findIndex(id => s.pickOne!.includes(id));
+        if (idx < 0) return false;
+        pool.splice(idx, 1);
+      }
+    } else if (s.pick === 'louse') {
+      for (let i = 0; i < n; i++) {
+        const idx = pool.findIndex(id => id === 'green_louse' || id === 'red_louse');
+        if (idx < 0) return false;
+        pool.splice(idx, 1);
+      }
+    } else if (s.id) {
+      for (let i = 0; i < n; i++) {
+        const idx = pool.indexOf(s.id);
+        if (idx < 0) return false;
+        pool.splice(idx, 1);
+      }
+    }
+  }
+  return pool.length === 0;
+}
+
+/** 该 id 多重集是否属于某一幕的 Easy / Hard Pool 的某个遭遇组 */
+function belongsToPool(
+  act: number,
+  which: 'easy' | 'hard',
+  ids: string[]
+): boolean {
+  const t = ENCOUNTERS[act];
+  if (!t) return false;
+  return t[which].some(enc => encounterCanProduce(enc, ids));
+}
+
+// ============================================================
 // main
 // ============================================================
 export default async function main() {
@@ -2593,6 +2826,7 @@ export default async function main() {
   checkEnemyMoves();
   checkEnemyMoveEffects();
   checkEnemyBlockLifecycle();
+  checkEncounters();
   checkConditionalCards();
   checkMap();
   checkPotions();

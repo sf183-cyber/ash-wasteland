@@ -34,6 +34,7 @@ import {
   resolveCardSelect, applyPotionToCombat, resolvePotionChoice,
 } from './engine/combat';
 import { prepareEnemyTurn, executeOneEnemyAction, finishEnemyTurn } from './engine/combat/state';
+import { generateEncounter } from './engine/combat/encounter';
 import { hasBuff, removeBuff } from './engine/combat/buffs';
 import {
   applyRelicOnAcquire, dispatchMetaRelics, computeRelicFlags,
@@ -329,6 +330,10 @@ function saveRunSnapshot(state: GameStore) {
         shopState: state.shopState,
         lastCombatResult: state.lastCombatResult,
         lastCombatStats: state.lastCombatStats,
+        // 遭遇组进度：不存的话，读档后 combatsThisAct 变 undefined，
+        // 会让 Easy Pool 规则从头开始（第 5 场又打新手场）
+        combatsThisAct: state.combatsThisAct,
+        lastEncounterTag: state.lastEncounterTag,
       },
     };
     localStorage.setItem(RUN_KEY, JSON.stringify(payload));
@@ -407,12 +412,30 @@ export function bossVictoryHeal(hp: number, maxHp: number, ascension: number): n
 }
 
 // 根据 Act 和节点类型生成敌人（导出以便验证器直接断言 A20 双 Boss）
+//
+// 普通战走遭遇组表（data/encounters.ts）：先按权重抽「遭遇组」，再实例化成员。
+// 这样不会产生原版不存在的组合，也保留了原版逐组设计的权重曲线。
+// Easy/Hard Pool 由 combatsIn 决定（本幕已打过的普通战场次）。
 export function spawnEnemies(
   type: 'monster' | 'elite' | 'boss',
   act: number,
   rng: RNG,
   ascension: number
 ): EnemyInstance[] {
+  return spawnEnemiesWithMeta(type, act, rng, ascension, {}).enemies;
+}
+
+/**
+ * spawnEnemies 的带元信息版本：额外返回本次遭遇的族群标签，
+ * 供 store 记录「上一场打了什么族」，实现原版的「不连续同类」规则。
+ */
+export function spawnEnemiesWithMeta(
+  type: 'monster' | 'elite' | 'boss',
+  act: number,
+  rng: RNG,
+  ascension: number,
+  ctx: { combatsIn?: number; lastTag?: 'louse' | 'slime' | 'gremlin' | 'thief' }
+): { enemies: EnemyInstance[]; tag?: 'louse' | 'slime' | 'gremlin' | 'thief' } {
   if (type === 'boss') {
     const bosses = getEnemiesForAct(act, 'boss');
     const boss = rng.pick(bosses);
@@ -431,21 +454,28 @@ export function spawnEnemies(
       party.push(createEnemy(second, ascension, rng));
       pushParty(second);
     }
-    return party;
+    return { enemies: party };
   }
   if (type === 'elite') {
     const elites = getEnemiesForAct(act, 'elite');
     const elite = rng.pick(elites);
-    return [createEnemy(elite, ascension, rng)];
+    return { enemies: [createEnemy(elite, ascension, rng)] };
   }
-  // 普通战：Act1 限制 1-2 只（前期降难度），后续 Act 可 1-3 只
+
+  // 普通战：按遭遇组生成
+  const enc = generateEncounter(act, ctx.combatsIn ?? 0, rng, ctx.lastTag);
+  if (enc.defs.length > 0) {
+    return { enemies: enc.defs.map(d => createEnemy(d, ascension, rng)), tag: enc.tag };
+  }
+
+  // 兜底（遭遇表缺该幕数据时）：退回旧的「独立随机抽 1-2 只」
   const monsters = getEnemiesForAct(act, 'monster');
   const count = act === 1 ? rng.int(1, 2) : rng.int(1, 3);
   const enemies: EnemyInstance[] = [];
   for (let i = 0; i < count; i++) {
     enemies.push(createEnemy(rng.pick(monsters), ascension, rng));
   }
-  return enemies;
+  return { enemies };
 }
 
 // 生成卡牌奖励（3 张，按稀有度概率）——导出以便验证器断言 A12 的升级卡出现率
@@ -764,6 +794,9 @@ export const useGame = create<GameStore>((set, get) => ({
       eventSelect: null,
       eventResult: null,
       shopState: null,
+      // 遭遇组进度：新局从第 1 场算起
+      combatsThisAct: 0,
+      lastEncounterTag: null,
       // 跨局不该残留的状态：否则上一局的遗物拾取面板 / 捕梦网选牌 / 战斗结算提示会带进新局
       pendingRelicPickup: null,
       restCardChoices: [],
@@ -806,6 +839,10 @@ export const useGame = create<GameStore>((set, get) => ({
       ...restored,
       combat,
       rng,
+      // 旧存档没有这两个字段（遭遇组是本轮才加的）：补默认值，
+      // 否则 combatsThisAct 为 undefined 会让 Easy Pool 规则重新从头算。
+      combatsThisAct: restored.combatsThisAct ?? 0,
+      lastEncounterTag: restored.lastEncounterTag ?? null,
       actingEnemyUid: null,
       playerHitFlash: false,
       hasSavedRun: false,
@@ -845,9 +882,18 @@ export const useGame = create<GameStore>((set, get) => ({
       case 'elite':
       case 'boss': {
         const enemyType = node.type;
-        const enemies = spawnEnemies(enemyType, state.act, state.rng, state.ascension);
-        const combat = initCombat(state.player, enemies, state.rng, state.ascension);
-        set({ map: newMap, combat, phase: 'combat' });
+        // 普通战才计入 Easy/Hard Pool 进度；精英与 Boss 不计
+        const combatsIn = state.combatsThisAct ?? 0;
+        const spawned = spawnEnemiesWithMeta(enemyType, state.act, state.rng, state.ascension, {
+          combatsIn,
+          lastTag: state.lastEncounterTag,
+        });
+        const combat = initCombat(state.player, spawned.enemies, state.rng, state.ascension);
+        set({
+          map: newMap, combat, phase: 'combat',
+          combatsThisAct: enemyType === 'monster' ? combatsIn + 1 : combatsIn,
+          lastEncounterTag: enemyType === 'monster' ? spawned.tag : state.lastEncounterTag,
+        });
         if (enemyType === 'boss') SFX.bossAlert();
         else SFX.mapNode();
         break;
@@ -961,6 +1007,9 @@ export const useGame = create<GameStore>((set, get) => ({
       map,
       phase: 'map',
       combat: null,
+      // 新的一幕从第 1 场普通战算起（Easy Pool 重新开始）
+      combatsThisAct: 0,
+      lastEncounterTag: null,
       eventSelect: null,
       eventResult: null,
       pickedRewards: {

@@ -1,5 +1,5 @@
 import type { CombatState, EnemyInstance, BuffStack, LogEntry } from '../../types';
-import { getBuff, hasBuff, applyBuff } from './buffs';
+import { getBuff, hasBuff, applyBuff, decrementBuff } from './buffs';
 import { hasRelic, dispatchOnTakeDamageRelics } from '../relics';
 
 // ============================================================
@@ -129,6 +129,17 @@ export function dealDamageToEnemy(
   }
 
   // 工件：不抵消伤害，只抵消 debuff
+
+  // 柔韧（蛇草/蠕动团块）：受到攻击伤害前，先获得等量格挡，随后本次交锋中递减 1。
+  // 原版语义：受攻击时「先加格挡再扣血」，层数在每次触发后 -1（回合开始时重置为初始值）。
+  const malleable = getBuff(enemy.buffs, 'malleable');
+  if (malleable > 0 && dmg > 0) {
+    enemy = {
+      ...enemy,
+      block: enemy.block + malleable,
+      buffs: decrementBuff(enemy.buffs, 'malleable', 1),
+    };
+  }
 
   // 扣格挡
   if (!options.bypassBlock) {

@@ -94,7 +94,10 @@ export function decayEnemyBuffs(enemy: EnemyInstance): EnemyInstance {
     return b;
   }).filter(b => b.amount > 0);
 
-  return { ...enemy, buffs };
+  // 格挡在回合结束时移除（wiki Block: "By default, Block is removed at the end of each turn."）
+  // 例外：持有壁垒（Barricade，如球形守卫）的敌人格挡不清零。
+  const keepBlock = hasBuff(buffs, 'barricade');
+  return { ...enemy, buffs, block: keepBlock ? enemy.block : 0 };
 }
 
 // ============================================================
@@ -252,6 +255,15 @@ export function tickEnemyBuffsTurnStart(enemy: EnemyInstance): EnemyInstance {
   if (regen > 0) {
     e.currentHp = Math.min(e.maxHp, e.currentHp + regen);
     e.buffs = decrementBuff(e.buffs, 'monster_regen', 1);
+  }
+
+  // 柔韧：每回合开始时重置为初始层数（原版为「每次交锋递减、下回合回满」）
+  const malleableMax = e.def.startBuffs?.malleable ?? 0;
+  if (malleableMax > 0) {
+    const cur = getBuff(e.buffs, 'malleable');
+    if (cur !== malleableMax) {
+      e = { ...e, buffs: setBuff(e.buffs, 'malleable', malleableMax) };
+    }
   }
 
   return e;

@@ -122,7 +122,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 球形守卫 — 20 血，开局 40 格挡 + 3 工件 + 壁垒（格挡不衰减未实现）
+  // 球形守卫 — 20 血，开局 40 格挡 + 3 工件 + 壁垒（格挡不随回合结束清零）
   {
     id: 'spheric_guardian',
     name: '球形守卫',
@@ -132,7 +132,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     aiType: 'custom',
     customAi: 'spheric_guardian',
     firstMove: 'activate',
-    startBuffs: { artifact: 3 },
+    startBuffs: { artifact: 3, barricade: 1 },
     startBlock: 40,
     moves: [
       {
@@ -158,7 +158,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 蛇草 — 75-79（A7+ 78-82）。柔韧（Malleable 3）未实现。
+  // 蛇草 — 75-79（A7+ 78-82）。开局 3 层柔韧（受击时先加等量格挡，每次交锋递减）。
   {
     id: 'snake_plant',
     name: '蛇草',
@@ -167,6 +167,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     hpRange: [78, 82],
     color: '#5a9a5a',
     aiType: 'random',
+    startBuffs: { malleable: 3 },
     moves: [
       {
         id: 'chomp_chomp',

@@ -201,6 +201,7 @@ export type BuffId =
   | 'slow'
   | 'stasis'
   | 'thief'
+  | 'malleable'       // 柔韧：受击时获得等量格挡，本回合内每次触发递减 1
   | 'time_warp'
   | 'unawakened'
   | 'back_attack'
@@ -323,6 +324,10 @@ export interface EnemyDef {
     regen?: number; thorns?: number; platedArmor?: number;
     /** 愤怒：每次受到伤害时获得等量力量的层数（疯狂小鬼） */
     angry?: number;
+    /** 壁垒：格挡不再随回合结束清零（球形守卫） */
+    barricade?: number;
+    /** 柔韧：受到攻击伤害时获得等量格挡，随后本回合内层数递减（蛇草/蠕动团块） */
+    malleable?: number;
   };
   /** 开局自带的格挡（球形守卫 40） */
   startBlock?: number;

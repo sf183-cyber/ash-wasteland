@@ -17,10 +17,11 @@ import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
-  generateMap, getAvailableNodes, getNode, canVisitNode, visitMapNode, MAP_DIMENSIONS, rowToFloor,
+  generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
 } from '../src/engine/mapgen';
 import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
-import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer } from '../src/engine/combat/damage';
+import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy } from '../src/engine/combat/damage';
+import { tickEnemyBuffsTurnStart } from '../src/engine/combat/buffs';
 import { pickNextMove, setIntentFromNextMove, executeEnemyTurn } from '../src/engine/combat/enemies';
 import { getAscensionMods, scaleEventPenalty } from '../src/engine/ascension';
 import {
@@ -2396,6 +2397,109 @@ function checkEnemyMoveEffects() {
 
 
 // ============================================================
+// 敌人格挡生命周期 + 柔韧（Malleable）
+//
+// 这块此前是验证盲区：877 项检查全绿，但「敌人格挡跨回合清零」从未被断言过，
+// 于是「敌人格挡永不衰减」这个 bug 一直存在。wiki Block 条明确：
+//   "By default, Block is removed at the end of each turn."
+// 只有带壁垒（Barricade）的敌人例外（球形守卫）。
+//
+// 三条断言各自对应一个真实缺口：
+//   1. 普通敌人格挡跨回合清零
+//   2. 持有壁垒的敌人格挡跨回合保留
+//   3. 柔韧受击时先加等量格挡、随后递减，下回合回满
+// ============================================================
+function checkEnemyBlockLifecycle() {
+  const area = '敌人格挡生命周期';
+  const rng0 = () => new RNG(31337);
+  const basePlayer = () => makePlayer('ironclad');
+
+  const freshCombat = (defId: string) => {
+    const rng = rng0();
+    const def = getEnemy(defId);
+    if (!def) throw new Error(`找不到敌人 ${defId}`);
+    return { c: initCombat(basePlayer(), [createEnemy(def, 0, rng)], rng, 0), rng };
+  };
+
+  // ---- 1. 普通敌人：格挡在回合结束后清零 ----
+  {
+    let { c, rng } = freshCombat('jaw_worm');
+    // 手工注入 50 格挡，模拟「敌人打出格挡招」后的残留
+    c = { ...c, enemies: c.enemies.map(e => ({ ...e, block: 50 })) };
+    const out = endTurn(c, rng);
+    const left = out.enemies[0]?.block ?? -1;
+    if (left !== 0) {
+      fail(area, `普通敌人格挡跨回合未清零：注入 50，回合结束后剩 ${left}（预期 0）`);
+    }
+    checks++;
+  }
+
+  // ---- 2. 壁垒（球形守卫）：格挡跨回合保留 ----
+  {
+    const { c } = freshCombat('spheric_guardian');
+    const e0 = c.enemies[0];
+    if (e0.block !== 40) {
+      fail(area, `球形守卫开局格挡应为 40，实测 ${e0.block}`);
+    }
+    if (!e0.buffs.some(b => b.id === 'barricade')) {
+      fail(area, '球形守卫缺少壁垒（Barricade），格挡会在回合结束时被清空');
+    }
+    checks += 2;
+
+    const out = endTurn(c, new RNG(4242));
+    const e1 = out.enemies[0];
+    // 第 1 回合走「激活」（+25 格挡），壁垒使其保留 → 40 + 25 = 65
+    if (e1 && e1.block < 40) {
+      fail(area, `球形守卫持壁垒，格挡不应被清零：第 2 回合 block=${e1.block}（应 ≥40）`);
+    }
+    checks++;
+  }
+
+  // ---- 3. 柔韧：受击时先加等量格挡，随后递减，下回合回满 ----
+  {
+    const { c } = freshCombat('snake_plant');
+    const e0 = c.enemies[0];
+    const mal0 = e0.buffs.find(b => b.id === 'malleable')?.amount ?? 0;
+    if (mal0 !== 3) {
+      fail(area, `蛇草开局柔韧应为 3 层，实测 ${mal0}`);
+    }
+    checks++;
+
+    const hpBefore = e0.currentHp;
+    // 直接走伤害入口：7 伤先被 3 层柔韧提供的 3 点格挡吃掉 3，穿血 4
+    const r1 = dealDamageToEnemy(e0, 7);
+    const lost1 = hpBefore - r1.enemy.currentHp;
+    const mal1 = r1.enemy.buffs.find(b => b.id === 'malleable')?.amount ?? 0;
+    if (lost1 !== 4) {
+      fail(area, `柔韧应把 7 伤削到 4（3 层格挡），实测掉 ${lost1} 血`);
+    }
+    if (mal1 !== 2) {
+      fail(area, `柔韧触发后应从 3 层降到 2 层，实测 ${mal1}`);
+    }
+    checks += 2;
+
+    // 第二次受击：只剩 2 层 → 7 伤穿 5
+    const r2 = dealDamageToEnemy(r1.enemy, 7);
+    const lost2 = r1.enemy.currentHp - r2.enemy.currentHp;
+    if (lost2 !== 5) {
+      fail(area, `柔韧第 2 次应把 7 伤削到 5（2 层格挡），实测掉 ${lost2} 血`);
+    }
+    checks++;
+
+    // 回合开始应回满到 3 层
+    const refilled = tickEnemyBuffsTurnStart(r2.enemy);
+    const malBack = refilled.buffs.find(b => b.id === 'malleable')?.amount ?? 0;
+    if (malBack !== 3) {
+      fail(area, `柔韧应在回合开始时回满 3 层，实测 ${malBack}`);
+    }
+    checks++;
+  }
+
+  console.log(`  [${area}] 普通敌人格挡跨回合清零 / 球形守卫壁垒保留 / 柔韧受击加盾+递减+回满 均已断言`);
+}
+
+
+// ============================================================
 // 「需要特定场面」的卡牌定向断言
 // 这 5 张的效果完全依赖 custom，且必须有素材（中毒层数 / 引导过冰霜 / 抽牌堆张数 /
 // 敌人残血 / 抽牌堆里有技能牌）才会产生变化。通用遍历测不到它们，这里单独构造场面。
@@ -2488,6 +2592,7 @@ export default async function main() {
   checkEnemyAI();
   checkEnemyMoves();
   checkEnemyMoveEffects();
+  checkEnemyBlockLifecycle();
   checkConditionalCards();
   checkMap();
   checkPotions();

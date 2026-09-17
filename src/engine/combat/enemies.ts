@@ -43,6 +43,8 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
     if (sb.thorns) buffs = applyBuff(buffs, 'thorns', sb.thorns);
     if (sb.platedArmor) buffs = applyBuff(buffs, 'plated_armor', sb.platedArmor);
     if (sb.angry) buffs = applyBuff(buffs, 'angry', sb.angry);
+    if (sb.barricade) buffs = applyBuff(buffs, 'barricade', sb.barricade);
+    if (sb.malleable) buffs = applyBuff(buffs, 'malleable', sb.malleable);
   }
 
   return {

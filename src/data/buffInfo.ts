@@ -351,6 +351,11 @@ const BUFF_INFO: Record<string, BuffInfo> = {
     desc: '回合结束时恢复生命值。',
     isDebuff: false,
   },
+  malleable: {
+    name: '柔韧',
+    desc: '受到攻击时先获得等量格挡，每次触发后本回合内层数 -1，回合开始时回满。',
+    isDebuff: false,
+  },
   pawns: {
     name: '棋子',
     desc: '受到的伤害减少。',

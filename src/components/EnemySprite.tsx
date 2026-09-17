@@ -29,9 +29,11 @@ interface EnemySpriteProps {
   size?: number;
   slashEffect?: number; // 刀光特效触发时间戳，变化即触发
   damagePopups?: { id: number; text: string; color: string; crit: boolean }[]; // 伤害/状态飘字
+  /** 击败残影：只渲染立绘并播放淡出消散，不显示意图/血条/名称/buff */
+  isDying?: boolean;
 }
 
-export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, size = 140, slashEffect, damagePopups = [] }: EnemySpriteProps) {
+export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, size = 140, slashEffect, damagePopups = [], isDying }: EnemySpriteProps) {
   const isMobile = useIsMobile();
   const hpPercent = Math.max(0, (enemy.currentHp / enemy.maxHp) * 100);
   const isLowHp = hpPercent < 30;
@@ -49,6 +51,41 @@ export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, siz
       return () => clearTimeout(t);
     }
   }, [slashEffect]);
+
+  // 残影：只留立绘 + 消散动画，其余战斗 UI（意图/血条/名称/buff）一律不渲染
+  if (isDying) {
+    return (
+      <div className="relative flex flex-col items-center pointer-events-none" aria-hidden>
+        <div className="relative enemy-dying">
+          <PixelEnemy type={enemy.def.id} size={size} />
+          {/* 脚下升起的余烬 */}
+          {[0, 1, 2].map(i => (
+            <div
+              key={i}
+              className="absolute rounded-full enemy-dying-embers"
+              style={{
+                left: `${30 + i * 20}%`,
+                bottom: '8%',
+                width: `${5 - i}px`,
+                height: `${5 - i}px`,
+                backgroundColor: i === 1 ? '#ffd890' : '#e8622c',
+                boxShadow: '0 0 6px #ffb060',
+                animationDelay: `${i * 0.08}s`,
+              }}
+            />
+          ))}
+        </div>
+        {/* 占位：保持与存活敌人一致的高度，避免残影消失时布局跳动 */}
+        <div className="sts-hp-bar" style={{ marginTop: 8, visibility: 'hidden' }}>
+          <div className="sts-hp-fill" style={{ width: '100%' }} />
+          <div className="sts-hp-text">{enemy.currentHp} / {enemy.maxHp}</div>
+        </div>
+        <div className="mt-1 text-xs whitespace-nowrap" style={{ visibility: 'hidden' }}>
+          <span>{enemy.def.name}</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

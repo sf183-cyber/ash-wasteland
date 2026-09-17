@@ -18,6 +18,7 @@ import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { canPlayCard } from '../engine/combat';
 import { hasRelic } from '../engine/relics';
 import { SFX } from '../utils/sfx';
+import type { EnemyInstance } from '../types';
 
 export function CombatScene() {
   const combat = useGame(s => s.combat);
@@ -52,6 +53,43 @@ export function CombatScene() {
   const [pileView, setPileView] = useState<'draw' | 'discard' | 'exhaust' | null>(null);
   // 药水长按计时器
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ------------------------------------------------------------------
+  // 敌人击败淡出
+  //
+  // 引擎在 sweepDeadEnemies 里把死亡敌人**立即**从 combat.enemies 中 filter 掉，
+  // React 会同步卸载对应 DOM 节点 —— 没有任何机会播放消失动画。
+  //
+  // 这里不改引擎（避免 dying 状态污染 isCombatOver / 死亡结算 / 日志时序），
+  // 改为在渲染层留「残影」：对比前后两帧的敌人 uid 集合，找出本帧消失的那些，
+  // 把它们连同最后一帧的数据存进 dyingGhosts，淡出播完再自行清除。
+  // ------------------------------------------------------------------
+  const [dyingGhosts, setDyingGhosts] = useState<{ enemy: EnemyInstance; token: number }[]>([]);
+  const prevEnemiesRef = useRef<EnemyInstance[]>([]);
+  const liveEnemies = combat?.enemies;
+
+  useEffect(() => {
+    if (!liveEnemies) { prevEnemiesRef.current = []; return; }
+    const prev = prevEnemiesRef.current;
+    const aliveNow = new Set(liveEnemies.map(e => e.uid));
+
+    // 上一帧还在、这一帧没了 → 留残影
+    const vanished = prev.filter(e => !aliveNow.has(e.uid));
+    prevEnemiesRef.current = liveEnemies;
+    if (vanished.length === 0) return;
+
+    const token = Date.now();
+    setDyingGhosts(g => [...g, ...vanished.map(enemy => ({ enemy, token }))]);
+    const t = setTimeout(() => {
+      setDyingGhosts(g => g.filter(x => x.token !== token));
+    }, ANIM.enemyDeathFadeMs);
+    return () => clearTimeout(t);
+  }, [liveEnemies]);
+
+  // 战斗彻底结束（切界面）时清空残影，避免带进下一场战斗
+  useEffect(() => {
+    if (!combat) setDyingGhosts([]);
+  }, [combat]);
 
   // 添加敌人飘字（自动在 1 秒后移除）
   const pushEnemyPopup = (enemyUid: string, text: string, color: string, crit = false) => {
@@ -480,6 +518,15 @@ export function CombatScene() {
               size={enemySize}
               slashEffect={slashEffects[enemy.uid]}
               damagePopups={enemyPopups[enemy.uid] ?? []}
+            />
+          ))}
+          {/* 击败残影：已从 combat.enemies 移除，只为播完淡出动画而短暂保留 */}
+          {dyingGhosts.map(({ enemy, token }) => (
+            <EnemySprite
+              key={`dying-${enemy.uid}-${token}`}
+              enemy={enemy}
+              size={enemySize}
+              isDying
             />
           ))}
         </div>

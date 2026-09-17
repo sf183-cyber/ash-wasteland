@@ -339,6 +339,41 @@
   75% { transform: translate(-2px, 1px); }
 }
 
+/* 敌人被击败：淡出消散
+   三段式 —— 先短暂「顿住 + 泛白」（让玩家看清最后一击），再下沉虚化，最后完全消散。
+   时长与 ANIM.enemyDeathFadeMs 保持一致。 */
+@keyframes enemy-death-fade {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: brightness(1) grayscale(0);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.06);
+    filter: brightness(2.2) grayscale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(26px) scale(0.86);
+    filter: brightness(0.7) grayscale(1);
+  }
+}
+.enemy-dying {
+  animation: enemy-death-fade 0.62s cubic-bezier(0.4, 0, 0.7, 1) forwards;
+  pointer-events: none;
+}
+
+/* 消散时脚下升起的一缕余烬 */
+@keyframes enemy-death-embers {
+  0% { opacity: 0; transform: translateY(0) scale(0.6); }
+  25% { opacity: 0.9; }
+  100% { opacity: 0; transform: translateY(-34px) scale(1.3); }
+}
+.enemy-dying-embers {
+  animation: enemy-death-embers 0.62s ease-out forwards;
+}
+
 /* 敌人回合横幅入场/出场 */
 @keyframes enemy-turn-banner {
   0% { opacity: 0; transform: scale(0.7) translateY(-20px); }

@@ -19,7 +19,7 @@ import type {
   RelicPickupState,
 } from './types';
 import { RNG, generateSeed, seedFromLabel } from './rng';
-import { ANIM } from './constants/anim';
+import { ANIM, SHAKE_HEAVY_DAMAGE } from './constants/anim';
 import { getCharacter } from './data/characters';
 import { getCard, getCardsForCharacter, getColorlessRewardPool, CURSE_CARDS } from './data/cards';
 import { getEnemiesForAct, getEnemy } from './data/enemies';
@@ -766,6 +766,7 @@ export const useGame = create<GameStore>((set, get) => ({
   lastCombatStats: null,
   actingEnemyUid: null,
   playerHitFlash: false,
+  screenShake: null,
   rng: new RNG(0),
   hasSavedRun: hasSavedRun(),
   savedRunSummary: getSavedRunSummary(),
@@ -886,6 +887,7 @@ export const useGame = create<GameStore>((set, get) => ({
       encounterHistory: restored.encounterHistory ?? [],
       actingEnemyUid: null,
       playerHitFlash: false,
+      screenShake: null,
       hasSavedRun: false,
       savedRunSummary: null,
     });
@@ -1166,8 +1168,19 @@ export const useGame = create<GameStore>((set, get) => ({
         const enemyStillAlive = curState.enemies.find(e => e.uid === enemy.uid && !e.isDead);
         if (!enemyStillAlive) continue;
 
+        const hpBeforeHit = curState.playerHp;
         combat = executeOneEnemyAction(curState, enemy.uid, state.rng);
-        set({ combat, playerHitFlash: true });
+        // 屏幕震动：受创即有反馈，单次掉血 ≥ SHAKE_HEAVY_DAMAGE 用重震。
+        // token 自增是为了让 effect 每次都重播（见 App.tsx）。
+        const takenNow = Math.max(0, hpBeforeHit - combat.playerHp);
+        const prevShake = get().screenShake;
+        set({
+          combat,
+          playerHitFlash: true,
+          screenShake: takenNow > 0
+            ? { token: (prevShake?.token ?? 0) + 1, heavy: takenNow >= SHAKE_HEAVY_DAMAGE }
+            : prevShake,
+        });
         // 敌人攻击 → 玩家受击音效
         if (enemy.intent?.type === 'attack' || enemy.intent?.type === 'attack_debuff') {
           SFX.playerHit();

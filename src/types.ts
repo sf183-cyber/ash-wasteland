@@ -829,6 +829,12 @@ export interface GameState {
   // 敌人回合动画状态
   actingEnemyUid: string | null;   // 当前正在行动的敌人UID
   playerHitFlash: boolean;         // 玩家受击闪屏
+  /**
+   * 屏幕震动（受创反馈）。token 每次触发自增 —— 用它当 effect 依赖来**重播**动画，
+   * 而不是给容器加 key（加 key 会把整棵场景树重挂载，清掉场景内部状态）。
+   * 纯动画态，不进存档。
+   */
+  screenShake: { token: number; heavy: boolean } | null;
 }
 
 export interface RewardPickState {

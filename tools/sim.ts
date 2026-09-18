@@ -33,6 +33,7 @@ import { finishEnemyTurn } from '../src/engine/combat/state';
 import { generateEncounter } from '../src/engine/combat/encounter';
 import type { Encounter, EncounterSlot } from '../src/data/encounters';
 import { getAscensionMods, scaleEventPenalty } from '../src/engine/ascension';
+import { ANIM, SHAKE_HEAVY_DAMAGE } from '../src/constants/anim';
 import {
   applyRelicOnAcquire, computeRelicFlags, getUnimplementedRelics,
   hasRelic, getRelicCounter,
@@ -3900,6 +3901,101 @@ function checkAscensionPrecise() {
   }
 }
 
+// ============================================================
+// 受创反馈（Item 7 的代码侧）：敌人攻击玩家 → 屏幕震动按「轻重」触发。
+// 动画本身能不能播由 tools/ui-fx.mjs 在真实页面里验证；这里只验证触发条件与阈值。
+// ============================================================
+async function checkCombatFeedback() {
+  const area = '受创反馈';
+
+  /** 造一场「指定敌人必定用某招打玩家」的战斗，跑完敌人回合，取震动状态 */
+  const runAttack = async (defId: string, moveId: string, playerHp = 70) => {
+    const S = useGame;
+    S.getState().startGame('ironclad', 0, 'SHAKE-PROBE');
+    const rng = new RNG(3131);
+    const p = makePlayer('ironclad');
+    const foe = createEnemy(getEnemy(defId)!, 0, rng);
+    const combat = initCombat(
+      p,
+      [setIntentFromNextMove({ ...foe, nextMoveId: moveId })],
+      rng,
+      0,
+    );
+    S.setState({
+      phase: 'combat',
+      combat: { ...combat, playerHp, playerMaxHp: p.maxHp },
+      screenShake: null,
+      playerHitFlash: false,
+    });
+    S.getState().endPlayerTurn();
+    // 敌人回合是异步的（有 lead/recover 两段停顿），等它跑完
+    await new Promise(r => setTimeout(r, ANIM.enemyActionLeadMs + ANIM.enemyActionRecoverMs + 400));
+    const st = S.getState();
+    const taken = playerHp - (st.combat?.playerHp ?? playerHp);
+    return { taken, shake: st.screenShake };
+  };
+
+  // 重击：复仇女神镰刀 45 点（A0）→ 应触发重震
+  {
+    const heavy = await runAttack('nemesis', 'scythe', 70);
+    checks++;
+    // ⚠️ 前提用**字面量 15**（wiki 口径），不要用 SHAKE_HEAVY_DAMAGE：
+    //    否则改阈值时先失败的是「前提」，会掩盖真正该失败的「重震标志」断言（测试自指陷阱）
+    if (heavy.taken < 15) {
+      fail(area, `测试前提不成立：镰刀应造成 ≥15 伤害（wiki 值），实测 ${heavy.taken}`);
+    } else if (!heavy.shake) {
+      fail(area, `受到 ${heavy.taken} 点伤害后没有触发屏幕震动`);
+    } else if (!heavy.shake.heavy) {
+      fail(area, `受到 ${heavy.taken} 点伤害（≥${SHAKE_HEAVY_DAMAGE}）应触发**重**震，实测轻震`);
+    } else {
+      console.log(`  [${area}] 受 ${heavy.taken} 点伤害 → 重震（token=${heavy.shake.token}）`);
+    }
+  }
+
+  // 轻击：尖刺史莱姆（中）烈焰冲撞 8 点 → 应触发轻震
+  {
+    const light = await runAttack('spike_slime_m', 'flame_tackle', 70);
+    checks++;
+    // 前提同样用字面量：轻击必须 < 15（wiki 值：烈焰冲撞 8）
+    if (light.taken <= 0 || light.taken >= 15) {
+      fail(area, `测试前提不成立：烈焰冲撞应造成 1~14 点伤害（wiki 值 8），实测 ${light.taken}`);
+    } else if (!light.shake) {
+      fail(area, `受到 ${light.taken} 点伤害后没有触发屏幕震动`);
+    } else if (light.shake.heavy) {
+      fail(area, `受到 ${light.taken} 点伤害（<${SHAKE_HEAVY_DAMAGE}）应为轻震，实测重震`);
+    } else {
+      console.log(`  [${area}] 受 ${light.taken} 点伤害 → 轻震（token=${light.shake.token}）`);
+    }
+  }
+
+  // 完全被格挡（0 掉血）不该震
+  {
+    const S = useGame;
+    S.getState().startGame('ironclad', 0, 'SHAKE-PROBE');
+    const rng = new RNG(3132);
+    const p = makePlayer('ironclad');
+    const foe = createEnemy(getEnemy('nemesis')!, 0, rng);
+    const combat = initCombat(p, [setIntentFromNextMove({ ...foe, nextMoveId: 'scythe' })], rng, 0);
+    S.setState({
+      phase: 'combat',
+      combat: { ...combat, playerHp: 70, playerMaxHp: p.maxHp, playerBlock: 200 },
+      screenShake: null,
+    });
+    S.getState().endPlayerTurn();
+    await new Promise(r => setTimeout(r, ANIM.enemyActionLeadMs + ANIM.enemyActionRecoverMs + 400));
+    const st = S.getState();
+    const taken = 70 - (st.combat?.playerHp ?? 70);
+    checks++;
+    if (taken > 0) {
+      fail(area, `测试前提不成立：200 格挡应吸满 45 点伤害，实测仍掉 ${taken}`);
+    } else if (st.screenShake) {
+      fail(area, '掉血为 0（全被格挡）时不该触发屏幕震动');
+    } else {
+      console.log(`  [${area}] 全被格挡（0 掉血）→ 不震动`);
+    }
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -3914,6 +4010,7 @@ export default async function main() {
   checkNewMonsters();
   checkBossMechanics();
   checkAscensionPrecise();
+  await checkCombatFeedback();
   checkSprites();
   checkConditionalCards();
   checkMap();

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useGame } from './store';
+import { ANIM, SHAKE_KEYFRAMES } from './constants/anim';
 import { CharacterSelect } from './components/CharacterSelect';
 import { MapScene } from './components/MapScene';
 import { CombatScene } from './components/CombatScene';
@@ -14,8 +15,10 @@ import { useIsMobile } from './hooks/useIsMobile';
 
 function App() {
   const phase = useGame(s => s.phase);
+  const shake = useGame(s => s.screenShake);
   const [sfxOn, setSfxOn] = useState(isSfxEnabled());
   const isMobile = useIsMobile();
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const toggleSfx = () => {
     const next = !sfxOn;
@@ -24,8 +27,30 @@ function App() {
     if (next) SFX.confirm();
   };
 
+  // 屏幕震动：受创时按轻重播一次。
+  // 依赖整个 shake 对象：store 每次触发都会换一个新对象（token 自增），
+  // 因此「同一个对象」不会重复播；也不给容器加 key（加 key 会重挂载整棵场景树，
+  // 把场景内部状态清掉）。
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || !shake) return;
+    el.animate(SHAKE_KEYFRAMES[shake.heavy ? 'heavy' : 'light'], {
+      duration: shake.heavy ? ANIM.screenShakeHeavyMs : ANIM.screenShakeLightMs,
+      easing: 'ease-out',
+    });
+  }, [shake]);
+
+  // 场景切换：淡入（时长统一收口在 constants/anim.ts）
+  useEffect(() => {
+    rootRef.current?.animate([{ opacity: 0.25 }, { opacity: 1 }], {
+      duration: ANIM.sceneEnterMs,
+      easing: 'ease-out',
+    });
+  }, [phase]);
+
   return (
     <div
+      ref={rootRef}
       className={isMobile ? 'w-screen h-screen overflow-auto' : 'w-screen h-screen overflow-hidden'}
       style={{
         // iPhone 刘海/安全区适配

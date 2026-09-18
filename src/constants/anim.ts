@@ -45,4 +45,38 @@ export const ANIM = {
    * 留一点时间让最后一张牌的特效与飘字播完，否则玩家会觉得「回合被吞了」。
    */
   timeWarpEndTurnMs: 520,
+
+  /** 屏幕震动：受到伤害（轻） */
+  screenShakeLightMs: 220,
+  /** 屏幕震动：一次受创 ≥ SHAKE_HEAVY_DAMAGE（重） */
+  screenShakeHeavyMs: 380,
+  /** 场景切换的淡入时长 */
+  sceneEnterMs: 180,
 } as const;
+
+/** 触发「重震」的单次受创阈值（含格挡后的实际掉血） */
+export const SHAKE_HEAVY_DAMAGE = 15;
+
+/**
+ * 屏幕震动关键帧（Web Animations API 用）。
+ * 放在这里而不是 index.css：震动是「代码触发的瞬时动画」，
+ * 用 element.animate() 播完即弃，不需要常驻 class，也就不会和淡入等动画抢 transform。
+ */
+export const SHAKE_KEYFRAMES: Record<'light' | 'heavy', Keyframe[]> = {
+  light: [
+    { transform: 'translate(0, 0)' },
+    { transform: 'translate(-3px, 2px)' },
+    { transform: 'translate(3px, -2px)' },
+    { transform: 'translate(-2px, -1px)' },
+    { transform: 'translate(0, 0)' },
+  ],
+  heavy: [
+    { transform: 'translate(0, 0)' },
+    { transform: 'translate(-9px, 5px)' },
+    { transform: 'translate(8px, -5px)' },
+    { transform: 'translate(-6px, -4px)' },
+    { transform: 'translate(5px, 3px)' },
+    { transform: 'translate(-3px, 0)' },
+    { transform: 'translate(0, 0)' },
+  ],
+};

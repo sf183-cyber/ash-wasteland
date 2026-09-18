@@ -16,7 +16,7 @@ import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { ENCOUNTERS, encounterEnemyIds } from '../src/data/encounters';
-import { SPRITE_BOX, SPRITE_IDS, SHEET_SIZE, M2_BOX, M2_KEYS } from '../src/data/sprites';
+import { SPRITE_BOX, SPRITE_IDS, SHEET_SIZE, M2_BOX, M2_KEYS, ART_DEBT } from '../src/data/sprites';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
@@ -3164,9 +3164,30 @@ function checkNewMonsters() {
 }
 
 // ============================================================
-// 怪物立绘覆盖：第二 / 第三幕的精英与首领必须有专属立绘
-// （否则它们会落到邪教徒兜底立绘上 —— 精英/BOSS 显示成小怪非常显眼）
+// 怪物立绘覆盖
+//  · 第二/三幕的精英与首领必须有专属立绘（否则显示成小怪非常显眼）
+//  · 兜底立绘（邪教徒）必须显式记账（ART_DEBT），不能静默回退
+//  · 第一幕遭遇组里不许出现兜底立绘
 // ============================================================
+
+/** 收集某一幕遭遇组引用到的全部敌人 id（与 encounters.ts::encounterEnemyIds 同一套展开规则） */
+function encounterIdsOfAct(act: number): string[] {
+  const out = new Set<string>();
+  const t = ENCOUNTERS[act];
+  if (!t) return [];
+  for (const enc of [...t.easy, ...t.hard]) {
+    for (const slotSet of enc.variants ?? [enc.slots ?? []]) {
+      for (const s of slotSet) {
+        if (s.id) out.add(s.id);
+        for (const id of s.pickOne ?? []) out.add(id);
+        for (const b of s.bag ?? []) out.add(b.id);
+        if (s.pick === 'louse') { out.add('green_louse'); out.add('red_louse'); }
+      }
+    }
+  }
+  return [...out];
+}
+
 function checkSprites() {
   const area = '怪物立绘';
 
@@ -3317,12 +3338,48 @@ function checkSprites() {
     else console.log(`  [${area}] 4 个同伴/召唤物均复用召唤者的立绘`);
   }
 
-  // ---- 7. 仍未配置立绘的敌人（信息项，不是缺陷：这批素材只覆盖高等级怪）----
+  // ---- 7. 兜底立绘必须**显式记账**（ART_DEBT），不能靠静默回退 ----
+  // 兜底本身不报错、日志也干净 —— 曾经就这样漏过：新增小史莱姆后，
+  // 第一幕的「小型史莱姆」遭遇直接显示成蓝色邪教徒，而这里只把它记成「信息项」，
+  // 949 项全绿里看不出来。改成「白名单制」后，新增敌人忘了配立绘会立刻 FAIL。
   {
-    const noSprite = ENEMIES
-      .filter(e => !SPRITE_IDS.includes(e.id))
-      .map(e => `${e.name}(${e.id})`);
-    console.log(`  [${area}] 暂用兜底立绘的敌人 ${noSprite.length} 个：${noSprite.join('、')}`);
+    const undeclared = ENEMIES.filter(e => !SPRITE_IDS.includes(e.id) && !ART_DEBT.includes(e.id));
+    checks++;
+    if (undeclared.length > 0) {
+      fail(area, '以下敌人既没有专属立绘、也不在 ART_DEBT 里 —— 会静默落到兜底（邪教徒）立绘：'
+        + undeclared.map(e => `${e.name}(${e.id})`).join('、'));
+    } else {
+      console.log(`  [${area}] 每个敌人都要么有专属立绘、要么在 ART_DEBT 里显式记账`);
+    }
+
+    // 过期条目：ART_DEBT 里已有立绘的 id（补了素材却忘了删账）
+    const stale = ART_DEBT.filter(id => SPRITE_IDS.includes(id));
+    checks++;
+    if (stale.length > 0) fail(area, `ART_DEBT 里这些敌人其实已有立绘，应删掉条目：${stale.join('、')}`);
+    else console.log(`  [${area}] ART_DEBT 无过期条目`);
+
+    // 幽灵条目：id 根本不是敌人（改名/删除后留下的）
+    const ghost = ART_DEBT.filter(id => !ENEMIES.some(e => e.id === id));
+    checks++;
+    if (ghost.length > 0) fail(area, `ART_DEBT 里这些 id 不是任何敌人：${ghost.join('、')}`);
+    else console.log(`  [${area}] ART_DEBT 条目都对应真实敌人`);
+
+    console.log(`  [${area}] ART_DEBT（暂用兜底立绘）${ART_DEBT.length} 个：`
+      + ART_DEBT.map(id => (ENEMIES.find(e => e.id === id)?.name ?? id)).join('、'));
+  }
+
+  // ---- 8. 第一幕遭遇组里不许出现兜底立绘（玩家的第一印象）----
+  // 判据用「有没有立绘」而不是「在不在 ART_DEBT 里」：后者会漏掉
+  // 「根本没配、也忘了记账」的情况（正是当初小史莱姆那种漏法）。
+  {
+    const act1 = encounterIdsOfAct(1);
+    const bad = act1.filter(id => !SPRITE_IDS.includes(id));
+    checks++;
+    if (bad.length > 0) {
+      fail(area, `第一幕遭遇组里这些敌人没有立绘、会落到兜底（邪教徒）：${bad.join('、')}`);
+    } else {
+      console.log(`  [${area}] 第一幕遭遇组引用的 ${act1.length} 个敌人全部有立绘（无兜底）`);
+    }
   }
 }
 

@@ -124,6 +124,26 @@ export const SPRITE_BOX: Record<string, SpriteRef> = {
   sentry:          m2('crystalGolem'),  // ★★ 紫色水晶星体 ↔ 紫晶石魔
   lagavulin:       m2('iceBeast'),      // ★ 重甲巨兽 ↔ 冰晶雪怪
 
+  // ---- 借调：暂无专属素材，但**不落兜底**（借现有立绘，第二参数写明借的是谁）----
+  // 第一幕的史莱姆家族：原版小/中/大史莱姆体型不同，这里三档共用中史莱姆一张图。
+  // ⚠️ PixelEnemy 按固定宽度缩放（size 由调用方给），所以三档显示一样大 ——
+  //    这是「借调」的已知妥协，等有专属素材再拆开。
+  acid_slime_s:    m1('acid_slime_m'),
+  acid_slime_l:    m1('acid_slime_m'),
+  spike_slime_s:   m1('spike_slime_m'),
+  spike_slime_l:   m1('spike_slime_m'),
+  // 劫掠者 / 劫匪与奴隶主同为「盗贼」族（遭遇组 tag: 'thief'），都是人形匪徒。
+  // 两者在第二幕 Easy Pool 的「两个盗贼」里**同场同框**，所以借两个不同色的奴隶主，
+  // 免得那场战斗里两只长得一模一样。
+  looter:          m1('blue_slaver'),
+  mugger:          m1('red_slaver'),
+  // 小鬼帮 5 只共用大颚虫（本身就是同族小鬼）的立绘
+  fat_gremlin:     m1('gremlin_nob'),
+  sneaky_gremlin:  m1('gremlin_nob'),
+  mad_gremlin:     m1('gremlin_nob'),
+  shield_gremlin:  m1('gremlin_nob'),
+  gremlin_wizard:  m1('gremlin_nob'),
+
   // ---- 第二幕精英 ----
   gremlin_leader:  m2('giantWasp'),      // 虫群头目 ↔ 蜂群首领（同为召唤系）
   book_of_stabbing: m2('toxicShroom'),   // ★ 无生命却会反击的造物 ↔ 原地生长的毒菇
@@ -153,6 +173,30 @@ export const SPRITE_BOX: Record<string, SpriteRef> = {
 
 /** 已配置专属立绘的敌人 id */
 export const SPRITE_IDS: string[] = Object.keys(SPRITE_BOX);
+
+/**
+ * 仍然使用兜底立绘（邪教徒）的敌人 —— **显式记账，不是默认行为**。
+ *
+ * 这份名单存在的理由：兜底是**静默**的（不报错、日志干净），
+ * 曾经就这样漏过一次 —— 新增小史莱姆后，第一幕的「小型史莱姆」遭遇
+ * 直接显示成蓝色邪教徒，而验证器只把兜底记成「信息项」，
+ * 949 项全绿里完全看不出来。
+ *
+ * 规则（由 tools/sim.ts 的 checkSprites 强制）：
+ *   · 每个敌人要么有专属立绘、要么写在这张名单里，否则 FAIL
+ *   · 名单里已有立绘的条目必须删掉（防过期）
+ *   · **第一幕遭遇组引用的敌人不许在这张名单里**（第一幕是玩家的第一印象）
+ *
+ * 想让名单变短只有两条路：补专属素材，或像上面那样「借调」现有立绘。
+ */
+export const ART_DEBT: string[] = [
+  // 第二幕普通怪
+  'byrd', 'chosen', 'shelled_parasite', 'spheric_guardian',
+  'snake_plant', 'snecko', 'centurion', 'mystic',
+  // 第三幕普通怪
+  'darkling', 'orb_walker', 'repulsor', 'exploder', 'spiker',
+  'the_maw', 'spire_growth', 'transient', 'writhing_mass',
+];
 
 /** 取某个敌人的立绘（未配置则回退） */
 export function getSprite(id: string): SpriteRef {

@@ -634,7 +634,7 @@ export function CombatScene() {
                   isTargeting ? 'border-ember bg-ember/30' : 'border-gold/50 bg-ash-lighter/80'
                 } text-parchment hover:bg-ash-lighter ${isMobile ? 'sts-mobile-btn px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'}`}
                 style={isMobile ? { minHeight: 44 } : undefined}
-                title={`${potion?.name ?? '空瓶'}${needsTarget ? '（点击选择目标）' : ''}（右键/长按丢弃）`}
+                title={`${potion?.name ?? '空瓶'}${potion?.auto ? '（自动触发，无法手动饮用）' : needsTarget ? '（点击选择目标）' : ''}（右键/长按丢弃）`}
               >
                 <PotionIcon size={isMobile ? 18 : 14} color={isTargeting ? '#e8622c' : '#c9a45c'} /> {isMobile ? '' : (potion?.name ?? '空瓶')}
                 {isMobile ? <span className="ml-1 text-[8px] text-gray-500">×</span> : <span className="ml-1 text-[9px] text-gray-500">{isTargeting ? '选目标' : '右键丢弃'}</span>}

@@ -29,6 +29,19 @@ export interface SpriteRef {
   sheet: SheetKey;
   /** 原图像素坐标 [x, y, w, h] */
   box: [number, number, number, number];
+  /**
+   * 附加的 CSS filter（色调区分用）。
+   * 用于「多只怪共用同一张立绘」时把它们区分开 —— 例：小鬼帮 5 只共用大颚虫的图，
+   * 原版这 5 只本来就是不同颜色（肥仔蓝 / 狡猾绿 / 疯狂红 / 盾牌灰 / 巫师紫），
+   * 用 hue-rotate 近似还原，比 5 只一模一样强。
+   */
+  filter?: string;
+  /**
+   * 显示尺寸倍率（默认 1）。
+   * 用于「同一族不同体型共用一张立绘」—— 小/中/大史莱姆原版体型差异明显，
+   * 而 PixelEnemy 是按固定宽度缩放的，不额外给倍率的话三档会一样大。
+   */
+  scale?: number;
 }
 
 /** 未配置立绘时的兜底（邪教徒） */
@@ -125,24 +138,25 @@ export const SPRITE_BOX: Record<string, SpriteRef> = {
   lagavulin:       m2('iceBeast'),      // ★ 重甲巨兽 ↔ 冰晶雪怪
 
   // ---- 借调：暂无专属素材，但**不落兜底**（借现有立绘，第二参数写明借的是谁）----
-  // 第一幕的史莱姆家族：原版小/中/大史莱姆体型不同，这里三档共用中史莱姆一张图。
-  // ⚠️ PixelEnemy 按固定宽度缩放（size 由调用方给），所以三档显示一样大 ——
-  //    这是「借调」的已知妥协，等有专属素材再拆开。
-  acid_slime_s:    m1('acid_slime_m'),
-  acid_slime_l:    m1('acid_slime_m'),
-  spike_slime_s:   m1('spike_slime_m'),
-  spike_slime_l:   m1('spike_slime_m'),
+  // 第一幕的史莱姆家族：原版小/中/大史莱姆**体型差异明显**，三档共用中史莱姆一张图，
+  // 用 scale 还原体型差（小 0.72 / 中 1.0 / 大 1.45）。
+  // ⚠️ 这是「借调」的已知妥协：形状仍是中史莱姆，只是大小不同。
+  acid_slime_s:    { ...m1('acid_slime_m'), scale: 0.72 },
+  acid_slime_l:    { ...m1('acid_slime_m'), scale: 1.45 },
+  spike_slime_s:   { ...m1('spike_slime_m'), scale: 0.72 },
+  spike_slime_l:   { ...m1('spike_slime_m'), scale: 1.45 },
   // 劫掠者 / 劫匪与奴隶主同为「盗贼」族（遭遇组 tag: 'thief'），都是人形匪徒。
   // 两者在第二幕 Easy Pool 的「两个盗贼」里**同场同框**，所以借两个不同色的奴隶主，
   // 免得那场战斗里两只长得一模一样。
   looter:          m1('blue_slaver'),
   mugger:          m1('red_slaver'),
-  // 小鬼帮 5 只共用大颚虫（本身就是同族小鬼）的立绘
-  fat_gremlin:     m1('gremlin_nob'),
-  sneaky_gremlin:  m1('gremlin_nob'),
-  mad_gremlin:     m1('gremlin_nob'),
-  shield_gremlin:  m1('gremlin_nob'),
-  gremlin_wizard:  m1('gremlin_nob'),
+  // 小鬼帮 5 只共用大颚虫（本身就是同族小鬼）的立绘，用色调还原原版的五色差异。
+  // 大颚虫的立绘是**红色**，所以「疯狂小鬼」（原版就是红的）不加 filter。
+  fat_gremlin:     { ...m1('gremlin_nob'), filter: 'hue-rotate(205deg) saturate(0.9)' },   // 蓝
+  sneaky_gremlin:  { ...m1('gremlin_nob'), filter: 'hue-rotate(110deg) saturate(0.85)' },  // 绿
+  mad_gremlin:     m1('gremlin_nob'),                                                      // 红（原色）
+  shield_gremlin:  { ...m1('gremlin_nob'), filter: 'saturate(0.2) brightness(1.2)' },      // 灰
+  gremlin_wizard:  { ...m1('gremlin_nob'), filter: 'hue-rotate(265deg) saturate(1.1)' },   // 紫
 
   // ---- 第二幕精英 ----
   gremlin_leader:  m2('giantWasp'),      // 虫群头目 ↔ 蜂群首领（同为召唤系）

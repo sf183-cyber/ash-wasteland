@@ -409,8 +409,8 @@ export function applyPotionToCombat(
       break;
 
     case 'fairy_in_a_bottle':
-      // 幽灵瓶：效果在伤害管线里（濒死自动复活，见 damage.ts::dealDamageToPlayer）
-      log.push({ text: '幽灵瓶：在濒死时会自动生效', type: 'system' });
+      // 瓶中仙子：效果在伤害管线里（濒死自动复活，见 damage.ts::dealDamageToPlayer）
+      log.push({ text: '瓶中仙子：在濒死时会自动生效', type: 'system' });
       break;
 
     default:

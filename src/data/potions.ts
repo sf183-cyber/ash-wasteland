@@ -279,7 +279,12 @@ export const POTIONS: PotionDef[] = [
     name: '瓶中仙子',
     rarity: 'rare',
     description: '当你即将死亡时，改为回复至最大生命值的 30%，并消耗此药水。',
-    effect: { custom: 'fairy_in_bottle', targetable: 'none' },
+    // ⚠️ custom 名必须与引擎 case 完全一致（`potion.ts` 的 switch 按它分派）；
+    //    这里曾经写成 'fairy_in_bottle'（少一个 a）→ case 永不命中，
+    //    手动饮用会打 [未实现] 且药水白喝。
+    // 原版这瓶药水**不能手动喝**，只能濒死自动触发 → auto: true
+    effect: { custom: 'fairy_in_a_bottle', targetable: 'none' },
+    auto: true,
   },
   {
     id: 'fruit_juice',

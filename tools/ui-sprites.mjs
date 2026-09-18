@@ -55,7 +55,11 @@ try {
   const spec = await page.evaluate(async (src) => {
     const m = await import(`${src}/data/sprites.ts`);
     return {
-      entries: Object.entries(m.SPRITE_BOX).map(([id, r]) => ({ id, sheet: r.sheet, box: r.box })),
+      entries: Object.entries(m.SPRITE_BOX).map(([id, r]) => ({
+        id, sheet: r.sheet, box: r.box,
+        filter: r.filter ?? '',
+        scale: r.scale ?? 1,
+      })),
       sheetFile: m.SHEET_FILE,
     };
   }, SRC);
@@ -70,6 +74,7 @@ try {
   for (let i = 0; i < all.length; i += 3) batches.push(all.slice(i, i + 3));
 
   let checked = 0;
+  const observed = {};
   for (const [bi, batch] of batches.entries()) {
     const ids = batch.map(e => e.id);
     const placed = await page.evaluate(async ({ src, ids }) => {
@@ -105,6 +110,7 @@ try {
           return {
             bg: d.style.backgroundImage,
             pos: d.style.backgroundPosition,
+            filter: d.style.filter ?? '',
             cropW: crop ? crop.offsetWidth : 0,
             cropH: crop ? crop.offsetHeight : 0,
             outW: outer ? Math.round(outer.offsetWidth) : 0,
@@ -124,12 +130,39 @@ try {
       if (got.cropW !== w || got.cropH !== h) fail(`${want.id} 裁切尺寸应为 ${w}×${h}，实测 ${got.cropW}×${got.cropH}`);
       if (got.pos !== `-${x}px -${y}px`) fail(`${want.id} background-position 应为 -${x}px -${y}px，实测 ${got.pos}`);
       if (got.outW <= 0 || got.outH <= 0) fail(`${want.id} 占位尺寸为 0，立绘不可见`);
+      if (got.filter !== want.filter) fail(`${want.id} 的色调应为「${want.filter}」，实测「${got.filter}」`);
+      observed[want.id] = { outW: got.outW, filter: got.filter };
       checked++;
     }
 
     const shot = path.join(shotDir, `sprites-batch${bi + 1}.png`);
     await page.screenshot({ path: shot });
     console.log(`  批次 ${bi + 1}：${ids.join(' + ')} → ${path.basename(shot)}`);
+  }
+
+  // 跨批次复核：同族复用一张立绘时，页面上渲染出来的色调 / 体型必须真的不一样
+  // （只比对数据不够 —— filter/scale 有没有被组件用上，只有渲染出来才知道）
+  {
+    const gang = ['fat_gremlin', 'sneaky_gremlin', 'mad_gremlin', 'shield_gremlin', 'gremlin_wizard'];
+    const filters = gang.map(id => observed[id]?.filter ?? '(缺失)');
+    if (new Set(filters).size !== filters.length) {
+      fail('小鬼帮在页面上色调不是两两不同：'
+        + gang.map((id, i) => `${id}=${filters[i] || '无'}`).join('，'));
+    } else {
+      ok(`小鬼帮 ${gang.length} 只在页面上色调两两不同`);
+    }
+
+    for (const trio of [
+      ['acid_slime_s', 'acid_slime_m', 'acid_slime_l'],
+      ['spike_slime_s', 'spike_slime_m', 'spike_slime_l'],
+    ]) {
+      const [a, b, c] = trio.map(id => observed[id]?.outW ?? 0);
+      if (!(a > 0 && a < b && b < c)) {
+        fail(`史莱姆体型没体现出来：${trio.map((id, i) => `${id}=${[a, b, c][i]}px`).join(' / ')}`);
+      } else {
+        ok(`史莱姆体型递增：${trio.map((id, i) => `${id}=${[a, b, c][i]}px`).join(' < ')}`);
+      }
+    }
   }
 
   ok(`${checked} 个立绘的裁切尺寸 / 偏移 / 素材来源全部与 sprites.ts 一致`);

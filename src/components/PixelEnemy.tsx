@@ -17,16 +17,19 @@ export function PixelEnemy({ type, size = 120, isHit }: PixelEnemyProps) {
   const sprite = getSprite(type);
   const [srcX, srcY, srcW, srcH] = sprite.box;
 
-  // 缩放比例：使显示宽度等于 size
-  const scale = size / srcW;
-  const displayH = srcH * scale;
+  // 体型倍率：同族不同体型共用一张立绘时（小/中/大史莱姆）靠它区分大小
+  const targetW = Math.round(size * (sprite.scale ?? 1));
+
+  // 缩放比例：使显示宽度等于目标宽度
+  const zoom = targetW / srcW;
+  const displayH = srcH * zoom;
 
   return (
     // 外层占位容器：使用缩放后的尺寸，保证父级布局正确
     <div
       className="relative"
       style={{
-        width: size,
+        width: targetW,
         height: displayH,
       }}
     >
@@ -39,7 +42,7 @@ export function PixelEnemy({ type, size = 120, isHit }: PixelEnemyProps) {
           top: 0,
           left: 0,
           transformOrigin: 'top left',
-          transform: `scale(${scale})`,
+          transform: `scale(${zoom})`,
         }}
       >
         {/* 怪物精灵 - 原始尺寸，用 background-position 偏移到目标单元 */}
@@ -52,6 +55,8 @@ export function PixelEnemy({ type, size = 120, isHit }: PixelEnemyProps) {
             backgroundPosition: `${-srcX}px ${-srcY}px`,
             backgroundRepeat: 'no-repeat',
             imageRendering: 'auto',
+            // 色调区分（同一张立绘给多只怪用时，见 SpriteRef.filter）
+            ...(sprite.filter ? { filter: sprite.filter } : {}),
           }}
         />
       </div>

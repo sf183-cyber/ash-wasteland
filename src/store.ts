@@ -1188,12 +1188,20 @@ export const useGame = create<GameStore>((set, get) => ({
     const outcome = applyPotionToCombat(state.combat, potion, targetUid, state.rng);
     let combat = outcome.combat;
 
+    // 自动触发的药水（瓶中仙子）：**不能手动饮用** —— 不消耗、无效果，
+    // 只在战斗日志里说明原因（原版规则：濒死时才自动生效）。
+    // 仍然走一遍引擎结算，这样它的 custom 分支保持可达、不会被当成死代码。
+    if (potion.auto) {
+      set({ combat: outcome.combat });
+      return;
+    }
+
     // 消耗药水
     let player = {
       ...state.player,
       potions: state.player.potions.filter((_, i) => i !== index),
     };
-    // 同步引擎侧的药水快照（幽灵瓶的濒死判定要读它）
+    // 同步引擎侧的药水快照（瓶中仙子的濒死判定要读它）
     combat = { ...combat, potions: player.potions };
 
     // 果汁：最大生命 +N（同时补上这 N 点生命）
@@ -2185,7 +2193,7 @@ function applyEventOutcome(
 let runSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 useGame.subscribe((state, prev) => {
-  // 幽灵瓶：引擎在「这一击会致死」时自动消耗（damage.ts），
+  // 瓶中仙子：引擎在「这一击会致死」时自动消耗（damage.ts），
   // 玩家身上那份在这里统一扣掉（挂在订阅上，避免在 10 处战斗回调里逐个同步）。
   if (state.combat?.autoPotionUsed
     && prev?.combat?.autoPotionUsed !== state.combat.autoPotionUsed) {
@@ -2203,7 +2211,7 @@ useGame.subscribe((state, prev) => {
   }
 
   // 蠕动团「寄生」：引擎把「永久加入牌组」的卡记在 combat.pendingDeckAdds，
-  // 在这里统一写进 player.deck 后清空（与幽灵瓶同一套交接模式，避免在战斗回调里逐个同步）。
+  // 在这里统一写进 player.deck 后清空（与瓶中仙子同一套交接模式，避免在战斗回调里逐个同步）。
   const pendingAdds = state.combat?.pendingDeckAdds;
   if (pendingAdds && pendingAdds.length > 0) {
     const deck = [...state.player.deck];

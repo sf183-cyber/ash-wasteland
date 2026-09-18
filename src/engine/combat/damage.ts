@@ -207,7 +207,7 @@ export function dealDamageToPlayer(
     dmg = 1;
   }
 
-  // 幽灵瓶：这一击会致死时自动消耗，改为回复 30% 最大生命。
+  // 瓶中仙子：这一击会致死时自动消耗，改为回复 30% 最大生命。
   // 药水在引擎里只从快照扣除并打标记，玩家身上的那份由 store 同步（见 store 的订阅）。
   const fairyIdx = state.potions.findIndex(p => p?.id === 'fairy_in_a_bottle');
   if (dmg > 0 && state.playerHp - dmg <= 0 && fairyIdx >= 0) {
@@ -219,7 +219,7 @@ export function dealDamageToPlayer(
       autoPotionUsed: 'fairy_in_a_bottle',
       combatLog: [
         ...state.combatLog,
-        { text: `幽灵瓶：从濒死中回复 ${healed} 点生命`, type: 'buff' as const },
+        { text: `瓶中仙子：从濒死中回复 ${healed} 点生命`, type: 'buff' as const },
       ].slice(-50),
     };
     return { state, dealt: dmg };

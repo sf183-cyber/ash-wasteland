@@ -812,6 +812,7 @@ function checkPotionCoverage() {
   const area = '药水覆盖';
   const S = useGame;
   const silent: string[] = [];
+  const unknownCustom: string[] = [];
   let tested = 0;
 
   for (const potion of POTIONS) {
@@ -826,6 +827,13 @@ function checkPotionCoverage() {
     }
     tested++;
     const st = S.getState();
+
+    // 消费 PotionOutcome.unhandled：药水的 custom 必须被引擎接住，否则静默失效。
+    // 判据用引擎写进战斗日志的 [未实现] —— 这个字段以前全项目没人读，
+    // 于是「瓶中仙子的 custom 拼错、case 永不命中、手动喝会白喝」潜伏了很久。
+    if ((st.combat?.combatLog ?? []).some(l => l.text.includes('[未实现] 药水机制'))) {
+      unknownCustom.push(`${potion.name}(custom=${potion.effect.custom})`);
+    }
 
     if (potion.effect.custom === 'escape') {
       if (st.combat !== null) fail(area, `${potion.name}: 使用后没有脱离战斗`);
@@ -848,7 +856,38 @@ function checkPotionCoverage() {
     fail(area, `${silent.length} 种药水使用后状态完全没有变化：${silent.join('、')}`);
   }
 
-  // ---- 定向断言：幽灵瓶必须在「这一击会致死」时自动复活并消耗掉 ----
+  checks++;
+  if (unknownCustom.length > 0) {
+    fail(area, `以下药水的 custom 引擎里没有分支，使用时会静默失效：${unknownCustom.join('、')}`);
+  } else {
+    console.log(`  [${area}] 全部药水的 custom 都被引擎接住（无 [未实现]）`);
+  }
+
+  // ---- 定向断言：自动触发的药水（瓶中仙子）手动饮用不消耗、也不产生效果 ----
+  {
+    const fairy = POTIONS.find(p => p.auto);
+    if (!fairy) {
+      fail(area, '数据里没有标 auto 的药水（瓶中仙子应当 auto: true）');
+    } else {
+      setupPotionCombat(fairy);
+      const beforeLen = S.getState().player.potions.length;
+      S.getState().usePotion(0, null);
+      const after = S.getState();
+      const stillThere = after.player.potions.length === beforeLen
+        && after.player.potions[0]?.id === fairy.id;
+      const saysWhy = (after.combat?.combatLog ?? []).some(l => l.text.includes(fairy.name));
+      checks++;
+      if (!stillThere) {
+        fail(area, `${fairy.name} 是自动触发的药水，手动使用不应被消耗掉（现在被喝掉了）`);
+      } else if (!saysWhy) {
+        fail(area, `${fairy.name} 手动使用后没有任何提示，玩家不知道发生了什么`);
+      } else {
+        console.log(`  [${area}] 自动药水「${fairy.name}」手动使用不消耗且有说明`);
+      }
+    }
+  }
+
+  // ---- 定向断言：瓶中仙子必须在「这一击会致死」时自动复活并消耗掉 ----
   {
     const fairy = POTIONS.find(p => p.id === 'fairy_in_a_bottle');
     if (!fairy) {
@@ -858,7 +897,7 @@ function checkPotionCoverage() {
       const rng = S.getState().rng;
       const p = makePlayer('ironclad');
       const c0 = initCombat(p, [simpleEnemy(rng, 'monster', 0)], rng, 0);
-      // 玩家 5 血、必须持有幽灵瓶（引擎读 combat.potions 快照）
+      // 玩家 5 血、必须持有瓶中仙子（引擎读 combat.potions 快照）
       S.setState({
         phase: 'combat',
         player: { ...p, hp: 5, potions: [fairy] },
@@ -871,17 +910,17 @@ function checkPotionCoverage() {
       const after = S.getState();
       const revived = after.combat!.playerHp > 0;
       if (!revived) {
-        fail(area, '幽灵瓶：受到致死伤害后仍然死亡（应回复 30% 最大生命）');
+        fail(area, '瓶中仙子：受到致死伤害后仍然死亡（应回复 30% 最大生命）');
       } else {
         const expected = Math.max(1, Math.floor(after.combat!.playerMaxHp * 0.3));
         if (after.combat!.playerHp !== expected) {
-          fail(area, `幽灵瓶：回复量 ${after.combat!.playerHp} 与预期的 30% 最大生命 ${expected} 不符`);
+          fail(area, `瓶中仙子：回复量 ${after.combat!.playerHp} 与预期的 30% 最大生命 ${expected} 不符`);
         }
         if (after.combat!.autoPotionUsed !== 'fairy_in_a_bottle') {
-          fail(area, '幽灵瓶：引擎没有标记 autoPotionUsed，store 无法扣除玩家身上的药水');
+          fail(area, '瓶中仙子：引擎没有标记 autoPotionUsed，store 无法扣除玩家身上的药水');
         }
         if (after.combat!.potions.some(x => x?.id === 'fairy_in_a_bottle')) {
-          fail(area, '幽灵瓶：触发后仍留在战斗药水快照里，同一场战斗会反复复活');
+          fail(area, '瓶中仙子：触发后仍留在战斗药水快照里，同一场战斗会反复复活');
         }
       }
       checks++;
@@ -3379,6 +3418,50 @@ function checkSprites() {
       fail(area, `第一幕遭遇组里这些敌人没有立绘、会落到兜底（邪教徒）：${bad.join('、')}`);
     } else {
       console.log(`  [${area}] 第一幕遭遇组引用的 ${act1.length} 个敌人全部有立绘（无兜底）`);
+    }
+  }
+
+  // ---- 9. 共用同一张立绘的「同族」必须能被区分（色调 / 体型）----
+  // 小鬼帮 5 只共用大颚虫的图，原版这 5 只颜色各异 —— 靠 filter 还原，
+  // 不加的话会在同一场战斗里出现 5 个一模一样的小鬼。
+  {
+    const gang = ['fat_gremlin', 'sneaky_gremlin', 'mad_gremlin', 'shield_gremlin', 'gremlin_wizard'];
+    const seen = new Map<string, string>();
+    const dup: string[] = [];
+    for (const id of gang) {
+      const s = SPRITE_BOX[id];
+      if (!s) { dup.push(`${id} 缺配置`); continue; }
+      const key = `${s.sheet}|${s.box.join(',')}|${s.filter ?? ''}|${s.scale ?? 1}`;
+      const prev = seen.get(key);
+      if (prev) dup.push(`${id} 与 ${prev} 完全同图`);
+      else seen.set(key, id);
+    }
+    checks++;
+    if (dup.length > 0) fail(area, `小鬼帮成员彼此无法区分：${dup.join('、')}`);
+    else console.log(`  [${area}] 小鬼帮 ${gang.length} 只共用一张立绘但两两可区分（色调不同）`);
+  }
+
+  // ---- 10. 借调体型的单调性：小 < 中 < 大（且确实共用同一张立绘）----
+  {
+    const scaleOf = (id: string) => SPRITE_BOX[id]?.scale ?? 1;
+    const boxOf = (id: string) => SPRITE_BOX[id]?.box.join(',');
+    const trios: [string, string, string][] = [
+      ['acid_slime_s', 'acid_slime_m', 'acid_slime_l'],
+      ['spike_slime_s', 'spike_slime_m', 'spike_slime_l'],
+    ];
+    const bad: string[] = [];
+    for (const [s, m, l] of trios) {
+      if (boxOf(s) !== boxOf(m) || boxOf(m) !== boxOf(l)) {
+        bad.push(`${s}/${m}/${l} 没有共用同一张立绘（借调关系断了）`);
+      }
+      const [a, b, c] = [scaleOf(s), scaleOf(m), scaleOf(l)];
+      if (!(a < b && b < c)) bad.push(`${s}/${m}/${l} 体型不是递增：${a}/${b}/${c}`);
+    }
+    checks++;
+    if (bad.length > 0) fail(area, `史莱姆体型档位有问题：${bad.join('；')}`);
+    else {
+      console.log(`  [${area}] 史莱姆三档共用一张立绘且体型递增`
+        + `（小 ${scaleOf('acid_slime_s')} / 中 ${scaleOf('acid_slime_m')} / 大 ${scaleOf('acid_slime_l')}）`);
     }
   }
 }

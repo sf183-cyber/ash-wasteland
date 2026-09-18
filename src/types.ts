@@ -473,6 +473,11 @@ export interface PotionDef {
   description: string;
   effect: PotionEffect;
   character?: CharacterId;
+  /**
+   * 只能自动触发、**不能手动饮用**（原版的瓶中仙子：濒死时自动生效）。
+   * 手动使用不消耗、也无效果，只在战斗日志里说明原因。
+   */
+  auto?: boolean;
 }
 
 // -------------------- 地图 --------------------
@@ -611,7 +616,7 @@ export interface CombatState {
   relics: RelicInstance[];
   // 战斗中产生的「待发放药水」数量（炼金等卡牌），由 store 结算到玩家身上后清零
   potionGrants: number;
-  // 药水快照（幽灵瓶需要「濒死时自动消耗」才能判定）
+  // 药水快照（瓶中仙子需要「濒死时自动消耗」才能判定）
   potions: (PotionDef | null)[];
   // 引擎已自动消耗掉的药水 id，由 store 同步到玩家身上后清空
   autoPotionUsed: string | null;

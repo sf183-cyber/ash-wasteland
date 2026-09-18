@@ -35,7 +35,7 @@ import {
 } from './engine/combat';
 import { prepareEnemyTurn, executeOneEnemyAction, finishEnemyTurn } from './engine/combat/state';
 import { generateEncounter } from './engine/combat/encounter';
-import { hasBuff, removeBuff } from './engine/combat/buffs';
+import { applyBuff, hasBuff, removeBuff } from './engine/combat/buffs';
 import {
   applyRelicOnAcquire, dispatchMetaRelics, computeRelicFlags,
   hasRelic, getRelicCounter, setRelicCounter,
@@ -332,8 +332,8 @@ function saveRunSnapshot(state: GameStore) {
         lastCombatStats: state.lastCombatStats,
         // 遭遇组进度：不存的话，读档后 combatsThisAct 变 undefined，
         // 会让 Easy Pool 规则从头开始（第 5 场又打新手场）
-        combatsThisAct: state.combatsThisAct,
-        lastEncounterTag: state.lastEncounterTag,
+    combatsThisAct: state.combatsThisAct,
+    encounterHistory: state.encounterHistory,
       },
     };
     localStorage.setItem(RUN_KEY, JSON.stringify(payload));
@@ -426,16 +426,21 @@ export function spawnEnemies(
 }
 
 /**
- * spawnEnemies 的带元信息版本：额外返回本次遭遇的族群标签，
- * 供 store 记录「上一场打了什么族」，实现原版的「不连续同类」规则。
+ * spawnEnemies 的带元信息版本：额外返回本次遭遇的**遭遇组 id 与族群标签**，
+ * 供 store 记录「最近打过哪几场」，实现原版的
+ * 「第一幕互斥规则」与「同一场遭遇 2 场之内不重复」。
  */
 export function spawnEnemiesWithMeta(
   type: 'monster' | 'elite' | 'boss',
   act: number,
   rng: RNG,
   ascension: number,
-  ctx: { combatsIn?: number; lastTag?: 'louse' | 'slime' | 'gremlin' | 'thief' }
-): { enemies: EnemyInstance[]; tag?: 'louse' | 'slime' | 'gremlin' | 'thief' } {
+  ctx: { combatsIn?: number; encounterHistory?: string[] }
+): {
+  enemies: EnemyInstance[];
+  tag?: 'louse' | 'slime' | 'gremlin' | 'thief';
+  encId?: string;
+} {
   if (type === 'boss') {
     const bosses = getEnemiesForAct(act, 'boss');
     const boss = rng.pick(bosses);
@@ -463,9 +468,22 @@ export function spawnEnemiesWithMeta(
   }
 
   // 普通战：按遭遇组生成
-  const enc = generateEncounter(act, ctx.combatsIn ?? 0, rng, ctx.lastTag);
+  const enc = generateEncounter(
+    act, ctx.combatsIn ?? 0, rng, ctx.encounterHistory ?? [], ascension
+  );
   if (enc.defs.length > 0) {
-    return { enemies: enc.defs.map(d => createEnemy(d, ascension, rng)), tag: enc.tag };
+    const enemies = enc.defs.map(d => createEnemy(d, ascension, rng));
+    // 遭遇组给成员的开局增益（颚虫群的「低吼」）
+    const sb = enc.startBuffs;
+    if (sb && (sb.strength || sb.block)) {
+      for (let i = 0; i < enemies.length; i++) {
+        let e = enemies[i];
+        if (sb.strength) e = { ...e, buffs: applyBuff(e.buffs, 'strength', sb.strength) };
+        if (sb.block) e = { ...e, block: e.block + sb.block };
+        enemies[i] = e;
+      }
+    }
+    return { enemies, tag: enc.tag, encId: enc.id };
   }
 
   // 兜底（遭遇表缺该幕数据时）：退回旧的「独立随机抽 1-2 只」
@@ -689,6 +707,8 @@ export const useGame = create<GameStore>((set, get) => ({
   seedLabel: '',
   act: 1,
   floor: 0,
+  combatsThisAct: 0,
+  encounterHistory: [],
   map: { nodes: [], act: 1, currentNodeId: null, bossId: null },
   player: {
     character: 'ironclad',
@@ -795,8 +815,8 @@ export const useGame = create<GameStore>((set, get) => ({
       eventResult: null,
       shopState: null,
       // 遭遇组进度：新局从第 1 场算起
-      combatsThisAct: 0,
-      lastEncounterTag: null,
+  combatsThisAct: 0,
+  encounterHistory: [],
       // 跨局不该残留的状态：否则上一局的遗物拾取面板 / 捕梦网选牌 / 战斗结算提示会带进新局
       pendingRelicPickup: null,
       restCardChoices: [],
@@ -842,7 +862,7 @@ export const useGame = create<GameStore>((set, get) => ({
       // 旧存档没有这两个字段（遭遇组是本轮才加的）：补默认值，
       // 否则 combatsThisAct 为 undefined 会让 Easy Pool 规则重新从头算。
       combatsThisAct: restored.combatsThisAct ?? 0,
-      lastEncounterTag: restored.lastEncounterTag ?? null,
+      encounterHistory: restored.encounterHistory ?? [],
       actingEnemyUid: null,
       playerHitFlash: false,
       hasSavedRun: false,
@@ -886,13 +906,17 @@ export const useGame = create<GameStore>((set, get) => ({
         const combatsIn = state.combatsThisAct ?? 0;
         const spawned = spawnEnemiesWithMeta(enemyType, state.act, state.rng, state.ascension, {
           combatsIn,
-          lastTag: state.lastEncounterTag,
+          encounterHistory: state.encounterHistory ?? [],
         });
         const combat = initCombat(state.player, spawned.enemies, state.rng, state.ascension);
+        // 只记最近 3 场：够「第一幕互斥」与「2 场内不重复」两条规则用
+        const history = enemyType === 'monster' && spawned.encId
+          ? [...(state.encounterHistory ?? []), spawned.encId].slice(-3)
+          : (state.encounterHistory ?? []);
         set({
           map: newMap, combat, phase: 'combat',
           combatsThisAct: enemyType === 'monster' ? combatsIn + 1 : combatsIn,
-          lastEncounterTag: enemyType === 'monster' ? spawned.tag : state.lastEncounterTag,
+          encounterHistory: history,
         });
         if (enemyType === 'boss') SFX.bossAlert();
         else SFX.mapNode();
@@ -1008,8 +1032,8 @@ export const useGame = create<GameStore>((set, get) => ({
       phase: 'map',
       combat: null,
       // 新的一幕从第 1 场普通战算起（Easy Pool 重新开始）
-      combatsThisAct: 0,
-      lastEncounterTag: null,
+  combatsThisAct: 0,
+  encounterHistory: [],
       eventSelect: null,
       eventResult: null,
       pickedRewards: {
@@ -2175,6 +2199,27 @@ useGame.subscribe((state, prev) => {
       combat: state.combat
         ? { ...state.combat, autoPotionUsed: null, potions }
         : null,
+    }));
+  }
+
+  // 蠕动团「寄生」：引擎把「永久加入牌组」的卡记在 combat.pendingDeckAdds，
+  // 在这里统一写进 player.deck 后清空（与幽灵瓶同一套交接模式，避免在战斗回调里逐个同步）。
+  const pendingAdds = state.combat?.pendingDeckAdds;
+  if (pendingAdds && pendingAdds.length > 0) {
+    const deck = [...state.player.deck];
+    for (const cardId of pendingAdds) {
+      const def = getCard(cardId);
+      if (!def) continue;
+      deck.push({
+        ...def,
+        uid: nextCardUid(),
+        upgraded: false,
+        upgradeCount: 0,
+      });
+    }
+    queueMicrotask(() => useGame.setState({
+      player: { ...state.player, deck },
+      combat: state.combat ? { ...state.combat, pendingDeckAdds: [] } : null,
     }));
   }
 

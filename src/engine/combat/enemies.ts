@@ -45,6 +45,14 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
     if (sb.angry) buffs = applyBuff(buffs, 'angry', sb.angry);
     if (sb.barricade) buffs = applyBuff(buffs, 'barricade', sb.barricade);
     if (sb.malleable) buffs = applyBuff(buffs, 'malleable', sb.malleable);
+    if (sb.reactive) buffs = applyBuff(buffs, 'reactive', sb.reactive);
+  }
+
+  // 消退（瞬逝）：A17+ 多活 1 回合（wiki: Fading 5 / A17+ 6）
+  let aiState = def.startAiState ? { ...def.startAiState } : undefined;
+  if (def.fadingTurns) {
+    const turns = def.fadingTurns + (mods.harderMoves[kind] ? 1 : 0);
+    aiState = { ...(aiState ?? {}), turnsLeft: turns };
   }
 
   return {
@@ -60,6 +68,7 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
     isDead: false,
     isEscaped: false,
     phase: 1,
+    ...(aiState ? { aiState } : {}),
   };
 }
 
@@ -90,9 +99,9 @@ export function pickNextMove(enemy: EnemyInstance, rng: RNG, ascension: number =
         mode: ai.mode === 'defensive' ? 'defensive' : 'offensive',
       };
       if (nextAi.mode === 'offensive' && dmgAcc >= threshold) nextAi.pendingDefensive = true;
-      return { ...enemy, aiState: nextAi, nextMoveId: pickCustomAiMove({ ...enemy, aiState: nextAi }, rng) };
+      return { ...enemy, aiState: nextAi, nextMoveId: pickCustomAiMove({ ...enemy, aiState: nextAi }, rng, ascension) };
     }
-    return { ...enemy, nextMoveId: pickCustomAiMove(enemy, rng) };
+    return { ...enemy, nextMoveId: pickCustomAiMove(enemy, rng, ascension) };
   }
 
   // Boss 第二阶段：优先使用专属招式顺序
@@ -134,7 +143,7 @@ export function pickNextMove(enemy: EnemyInstance, rng: RNG, ascension: number =
 }
 
 // 自定义 AI 脚本：不依赖 movePattern 的特殊敌人（Boss / 精英专属行为）
-function pickCustomAiMove(enemy: EnemyInstance, rng: RNG): string {
+function pickCustomAiMove(enemy: EnemyInstance, rng: RNG, ascension: number = 0): string {
   const def = enemy.def;
   const hist = enemy.moveHistory;
   const ai = enemy.aiState ?? {};
@@ -308,6 +317,62 @@ function pickCustomAiMove(enemy: EnemyInstance, rng: RNG): string {
       return rng.next() < 0.45 ? 'reverberate' : (rng.next() < 0.6 ? 'head_slam' : 'ripple');
     }
 
+    // ---------- 第三幕普通敌人（补全）----------
+
+    // 劫掠者：前两回合「抢夺」→ 50% 猛冲 / 50% 烟雾弹 → 烟雾弹后一回合逃跑
+    case 'looter': {
+      if (last === 'smoke_bomb') return 'escape';
+      if (hist.length < 2) return 'mug';
+      if (last === 'lunge') return 'smoke_bomb';
+      return rng.next() < 0.5 ? 'lunge' : 'smoke_bomb';
+    }
+
+    // 巨口：首招咆哮；猛击 ↔ 狼吞虎咽 各半，狼吞虎咽之后必接垂涎
+    case 'the_maw': {
+      if (hist.length === 0) return 'roar';
+      if (last === 'nom_nom') return 'drool';
+      return rng.next() < 0.5 ? 'slam' : 'nom_nom';
+    }
+
+    // 尖塔增生（wiki 原文）：玩家没有「收束」时 50% 收束 / 50% 快速冲撞；
+    // 玩家已有「收束」或上回合用过「收束」时 50% 快速冲撞 / 50% 重砸。
+    // 「收束」是 Intensity 类（刷新而非叠加）且整场不衰减 —— 所以「收束」整场只施加一次，
+    // 之后转为「快速冲撞 / 重砸」轮换。A17+ 第一回合必定收束。
+    case 'spire_growth': {
+      const constricted = ai.constrictedActive === true;
+      if (constricted || last === 'constrict') {
+        return rng.next() < 0.5 ? 'quick_tackle' : 'smash';
+      }
+      if (hist.length === 0 && getAscensionMods(ascension).harderMoves[enemyKindOf(def)]) {
+        return 'constrict';
+      }
+      return rng.next() < 0.5 ? 'constrict' : 'quick_tackle';
+    }
+
+    // 瞬逝：只有一招，逐回合加伤
+    case 'transient':
+      return 'attack';
+
+    // 蠕动团：首回合在「连环击 / 重击 / 削弱攻击」里等概率；
+    // 之后 寄生 10% / 格挡攻击 30% / 削弱攻击 20% / 连环击 30% / 重击 10%，
+    // 寄生仅一次，且同一招不能连续两次（Reactive 重掷后同样受此约束）
+    case 'writhing_mass': {
+      const parasiteUsed = hist.includes('parasite');
+      const weighted: [string, number][] = [
+        ['parasite', parasiteUsed ? 0 : 1],
+        ['block_attack', 3],
+        ['debuff_attack', 2],
+        ['multi_hit', 3],
+        ['big_hit', 1],
+      ];
+      let pool: string[] = hist.length === 0
+        ? ['multi_hit', 'big_hit', 'debuff_attack']
+        : weighted.flatMap(([id, w]) => (w > 0 ? Array(w).fill(id) as string[] : []));
+      pool = pool.filter(id => id !== last);
+      if (pool.length === 0) pool = def.moves.filter(m => m.id !== last).map(m => m.id);
+      return rng.pick(pool);
+    }
+
     default:
       return rng.pick(def.moves).id;
   }
@@ -318,7 +383,25 @@ export function setIntentFromNextMove(enemy: EnemyInstance): EnemyInstance {
   if (!enemy.nextMoveId) return enemy;
   const move = enemy.def.moves.find(m => m.id === enemy.nextMoveId);
   if (!move) return enemy;
-  return { ...enemy, intent: { ...move.intent } };
+  const intent = { ...move.intent };
+  // 少数招式的数值随回合数变化，数据里只能写基准值，这里按回合数改成实数
+  // （回合数 = 已执行过的招式数 + 1）
+  const turn = enemy.moveHistory.length + 1;
+  switch (`${enemy.def.id}:${move.id}`) {
+    case 'the_maw:nom_nom': {
+      // 段数 = ceil(回合数 / 2)，每段 5 点
+      intent.hits = Math.ceil(turn / 2);
+      intent.description = `造成 5×${intent.hits} 伤害。`;
+      break;
+    }
+    case 'transient:attack': {
+      // 20 + 回合数×10（A2+ 的 +10 由 EnemyDef.ascDamageBonus 追加）
+      intent.damage = 20 + turn * 10;
+      intent.description = `造成 ${intent.damage} 点伤害（每回合 +10）。`;
+      break;
+    }
+  }
+  return { ...enemy, intent };
 }
 
 // 检查 Boss 阶段切换（当 HP 低于 phase2HpThreshold 时进入第 2 阶段）
@@ -346,6 +429,21 @@ export function checkBossPhaseTransition(enemy: EnemyInstance): { enemy: EnemyIn
     };
   }
   return { enemy, phaseChanged: false };
+}
+
+// 反应（蠕动团）：把「受到攻击伤害」的标记兑现成一次意图重掷。
+// 由卡牌结算结束后调用一次（见 engine/combat/cards.ts 的 playCard），
+// 这样多段攻击 / 多个敌人也只重掷一次，不会在一次结算里反复抖动。
+export function resolveReactiveEnemies(state: CombatState, rng: RNG): CombatState {
+  if (!state.enemies.some(e => e.aiState?.reactiveHit)) return state;
+  const enemies = state.enemies.map(e => {
+    if (!e.aiState?.reactiveHit) return e;
+    const cleared = { ...e, aiState: { ...e.aiState, reactiveHit: false } };
+    if (cleared.isDead || cleared.isEscaped) return cleared;
+    const next = setIntentFromNextMove(pickNextMove(cleared, rng, state.ascension));
+    return next;
+  });
+  return { ...state, enemies };
 }
 
 // ============================================================
@@ -966,6 +1064,33 @@ function applyEnemyMoveCustom(
       newState = addStatusCardsToPlayer(newState, 'dazed', 2, log);
       break;
 
+    // 尖塔增生「收束」：施加 10 层 Constricted。
+    // Constricted 是 Intensity 类（刷新而非叠加），且不随回合衰减，
+    // 每个玩家回合结束时按当前层数扣血（见 buffs.ts 的 tickPlayerBuffsTurnEnd）。
+    // ⚠️ A2+ 原版为 12 层，本项目按类型统一近似（不额外加 2），与其它升档数值口径一致。
+    case 'spire_growth_constrict': {
+      const amount = 10;
+      const art = tryArtifact(newState.playerBuffs);
+      newState = { ...newState, playerBuffs: art.buffs };
+      if (art.blocked) {
+        log.push({ text: '收束被工件抵消', type: 'debuff' });
+        break;
+      }
+      newState = { ...newState, playerBuffs: setBuff(newState.playerBuffs, 'constricted', amount) };
+      e = { ...e, aiState: { ...e.aiState, constrictedActive: true } };
+      log.push({ text: `你被收束（每回合结束失去 ${amount} 点生命）`, type: 'debuff' });
+      break;
+    }
+
+    // 蠕动团「寄生」：把一张「寄生」诅咒永久加入牌组。
+    // 战斗内先落进 pendingDeckAdds，由 store 订阅统一写进 player.deck 后清空。
+    case 'writhing_mass_parasite': {
+      const cur = newState.pendingDeckAdds ?? [];
+      newState = { ...newState, pendingDeckAdds: [...cur, 'parasite'] };
+      log.push({ text: '一张「寄生」被永久加入了你的牌组', type: 'debuff' });
+      break;
+    }
+
     case 'giant_head_it_is_time': {
       const used = e.moveHistory.filter(m => m === 'it_is_time').length;
       const extra = Math.min(used * 5, 30);
@@ -1003,28 +1128,47 @@ export function executeEnemyTurn(
   // 本招式对玩家造成的未格挡伤害（吸命等 custom 需要读它）
   let totalDealt = 0;
 
-  // 史莱姆首领：HP ≤ 50% 时分裂为两只大史莱姆（替换自身，本回合不再行动）
-  if (e.def.customAi === 'slime_boss' && e.currentHp > 0 && e.currentHp <= Math.floor(e.maxHp / 2)) {
-    const acidDef = getEnemy('acid_slime_l');
-    const spikeDef = getEnemy('spike_slime_l');
-    if (acidDef && spikeDef) {
+  // 半血分裂（数据驱动 EnemyDef.split）：
+  //   史莱姆首领 → 酸液大 + 尖刺大；大史莱姆 → 2 只中史莱姆。
+  // 生成物携带自身当前生命作为最大生命（原版规则），分裂当回合不再行动。
+  // 小/中史莱姆没有 split 字段，永不分裂。
+  const splitSpec = e.def.split;
+  if (splitSpec && e.currentHp > 0 &&
+      e.currentHp <= Math.floor(e.maxHp * splitSpec.atHpPercent / 100)) {
+    const defs = splitSpec.into.map(id => getEnemy(id)).filter((d): d is EnemyDef => !!d);
+    if (defs.length === splitSpec.into.length) {
       const spawn = (def: EnemyDef) => {
         let inst = createEnemy(def, state.ascension, _rng);
-        // 分裂产物携带首领当前 HP（原版规则）
         inst = { ...inst, currentHp: e.currentHp, maxHp: e.currentHp };
         return setIntentFromNextMove(pickNextMove(inst, _rng, state.ascension));
       };
-      log.push({ text: '史莱姆首领分裂了！', type: 'crit' });
+      log.push({ text: `${e.def.name}分裂了！`, type: 'crit' });
       return {
         ...newState,
         enemies: [
           ...newState.enemies.filter(x => x.uid !== e.uid),
-          spawn(acidDef),
-          spawn(spikeDef),
+          ...defs.map(spawn),
         ],
         combatLog: [...newState.combatLog, ...log].slice(-50),
       };
     }
+    log.push({ text: `[数据缺失] ${e.def.name} 的分裂产物未定义`, type: 'system' });
+  }
+
+  // 消退（瞬逝）：活满 N 个回合后自动消亡，本回合不再行动。
+  // Fading 在回合开始时结算，因此它会正常打出第 N 次攻击再消失。
+  const fadingLeft = typeof e.aiState?.turnsLeft === 'number' ? e.aiState.turnsLeft : null;
+  if (fadingLeft !== null) {
+    if (fadingLeft <= 0) {
+      log.push({ text: `${e.def.name}消退了`, type: 'crit' });
+      return {
+        ...newState,
+        enemies: newState.enemies.map(x =>
+          x.uid === e.uid ? { ...x, currentHp: 0, isDead: true } : x),
+        combatLog: [...newState.combatLog, ...log].slice(-50),
+      };
+    }
+    e = { ...e, aiState: { ...e.aiState, turnsLeft: fadingLeft - 1 } };
   }
 
   // 拉加瓦林：沉睡中受到 HP 伤害 → 惊醒并眩晕本回合（跳过行动）

@@ -226,6 +226,15 @@ export function tickPlayerBuffsTurnEnd(state: CombatState): CombatState {
     log.push(`欧米伽：全体敌人受 ${omega} 点伤害`);
   }
 
+  // 收束（尖塔增生）：玩家回合结束时按层数直接扣生命。
+  // wiki「Constricted」为 Intensity 类（刷新而非叠加）且**整场不衰减**，
+  // 因此这里只扣血、不做 decrementBuff；扣的是生命而非格挡（原版语义）。
+  const constricted = getBuff(newState.playerBuffs, 'constricted');
+  if (constricted > 0) {
+    newState.playerHp -= constricted;
+    log.push(`收束：失去 ${constricted} 点生命`);
+  }
+
   // rage/flame_barrier/ghost_armor 是本回合有效，回合结束清除
   newState.playerBuffs = newState.playerBuffs.filter(b =>
     !['rage', 'flame_barrier', 'ghost_armor', 'after_image'].includes(b.id)

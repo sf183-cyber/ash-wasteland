@@ -158,6 +158,13 @@ export function dealDamageToEnemy(
     enemy = { ...enemy, buffs: applyBuff(enemy.buffs, 'strength', angry) };
   }
 
+  // 反应（蠕动团）：受到攻击伤害后重掷意图。
+  // 这里只打标记（本函数拿不到 rng），真正的重掷由 resolveReactiveEnemies 在
+  // 卡牌结算结束后统一执行。
+  if (dmg > 0 && hasBuff(enemy.buffs, 'reactive')) {
+    enemy = { ...enemy, aiState: { ...enemy.aiState, reactiveHit: true } };
+  }
+
   const killed = enemy.currentHp <= 0;
 
   return { enemy, dealt: rawDamage, killed };

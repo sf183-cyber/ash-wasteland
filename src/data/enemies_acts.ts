@@ -717,6 +717,140 @@ export const ACT3_ENEMIES: EnemyDef[] = [
   },
 
   // ============================================================
+  // Act 3 — 第三幕专属普通敌人（巨口 / 尖塔增生 / 瞬逝 / 蠕动团）
+  // 数值来源：https://slaythespire.wiki.gg/wiki/<页>?action=raw 逐页核对
+  // ============================================================
+
+  // 巨口 — 300（全飞升档固定，wiki 明确「唯一不随飞升改变最大生命的敌人」）。
+  // 首招固定「咆哮」；之后 Slam/Nom Nom 各半；Nom Nom 后必接「垂涎」。
+  {
+    id: 'the_maw',
+    name: '巨口',
+    acts: [3],
+    maxHp: [300, 300],
+    color: '#8a5a7a',
+    aiType: 'custom',
+    customAi: 'the_maw',
+    firstMove: 'roar',
+    moves: [
+      {
+        id: 'roar',
+        name: '咆哮',
+        intent: { type: 'debuff', weak: 3, frail: 3, description: '给予 3 层虚弱和 3 层沉重。' },
+      },
+      {
+        id: 'slam',
+        name: '猛击',
+        intent: { type: 'attack', damage: 25, description: '造成 25 点伤害。' },
+      },
+      {
+        // 段数 = ceil(当前回合数 / 2)，由 setIntentFromNextMove 动态写入
+        id: 'nom_nom',
+        name: '狼吞虎咽',
+        intent: { type: 'attack', damage: 5, hits: 1, multiplier: 5, description: '造成 5×N 伤害（N = 回合数 ÷ 2 向上取整）。' },
+      },
+      {
+        id: 'drool',
+        name: '垂涎',
+        intent: { type: 'buff', strength: 3, description: '获得 3 点力量。' },
+      },
+    ],
+  },
+
+  // 尖塔增生 — 170（A9+ 190）。收束（Constricted）每回合结束扣等量生命且不衰减。
+  {
+    id: 'spire_growth',
+    name: '尖塔增生',
+    acts: [3],
+    maxHp: [170, 170],
+    hpRange: [190, 190],
+    color: '#6a8a5a',
+    aiType: 'custom',
+    customAi: 'spire_growth',
+    moves: [
+      {
+        id: 'constrict',
+        name: '收束',
+        intent: { type: 'debuff', description: '给予 10 层「收束」（每回合结束失去等量生命，不衰减）。' },
+        custom: 'spire_growth_constrict',
+      },
+      {
+        id: 'quick_tackle',
+        name: '快速冲撞',
+        intent: { type: 'attack', damage: 16, description: '造成 16 点伤害。' },
+      },
+      {
+        id: 'smash',
+        name: '重砸',
+        intent: { type: 'attack', damage: 22, description: '造成 22 点伤害。' },
+      },
+    ],
+  },
+
+  // 瞬逝 — 999 生命，活满 5 回合（A17+ 6）后自动消亡；伤害每回合 +10。
+  // 攻击基准 20 + 回合数×10（A2+ 改为 30 + 回合数×10，故用 ascDamageBonus 覆盖为 +10）
+  {
+    id: 'transient',
+    name: '瞬逝',
+    acts: [3],
+    maxHp: [999, 999],
+    color: '#6ac0d0',
+    aiType: 'custom',
+    customAi: 'transient',
+    fadingTurns: 5,
+    ascDamageBonus: 10,
+    moves: [
+      {
+        id: 'attack',
+        name: '攻击',
+        intent: { type: 'attack', damage: 30, description: '造成 (20 + 回合数×10) 点伤害。' },
+      },
+    ],
+  },
+
+  // 蠕动团 — 160（A9+ 175）。开局 4 层柔韧 + 反应（受攻击伤害时重掷意图）。
+  // 「寄生」会把一张「寄生」诅咒**永久**加入牌组（经 pendingDeckAdds 交给 store 落盘）。
+  {
+    id: 'writhing_mass',
+    name: '蠕动团',
+    acts: [3],
+    maxHp: [160, 160],
+    hpRange: [175, 175],
+    color: '#8a4a8a',
+    aiType: 'custom',
+    customAi: 'writhing_mass',
+    startBuffs: { malleable: 4, reactive: 1 },
+    moves: [
+      {
+        id: 'multi_hit',
+        name: '连环击',
+        intent: { type: 'attack', damage: 7, hits: 3, multiplier: 3, description: '造成 7×3 伤害。' },
+      },
+      {
+        id: 'debuff_attack',
+        name: '削弱攻击',
+        intent: { type: 'debuff_attack', damage: 10, weak: 2, vulnerable: 2, description: '造成 10 点伤害并给予 2 层虚弱和 2 层易伤。' },
+      },
+      {
+        id: 'big_hit',
+        name: '重击',
+        intent: { type: 'attack', damage: 32, description: '造成 32 点伤害。' },
+      },
+      {
+        id: 'block_attack',
+        name: '格挡攻击',
+        intent: { type: 'attack_defend', damage: 15, block: 16, description: '造成 15 点伤害并获得 16 点格挡。' },
+      },
+      {
+        id: 'parasite',
+        name: '寄生',
+        intent: { type: 'debuff', description: '将一张「寄生」永久加入你的牌组。' },
+        custom: 'writhing_mass_parasite',
+      },
+    ],
+  },
+
+  // ============================================================
   // Act 3 — 精英
   // ============================================================
 

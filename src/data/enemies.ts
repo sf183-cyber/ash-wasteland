@@ -89,12 +89,14 @@ const ACT1_ENEMIES: EnemyDef[] = [
   },
 
   // 酸液史莱姆（中）— 不能分裂；随机使用腐蚀喷吐/冲撞/舔舐
+  // 数值经 slaythespire.wiki.gg/wiki/Slimes 核实（?action=raw）：
+  //   HP 28-32（A7+ 29-34）、腐蚀喷吐 7（A2+ 8）、冲撞 10（A2+ 12）、舔舐 1 虚弱
   {
     id: 'acid_slime_m',
     acts: [1, 2],
     name: '酸液史莱姆（中）',
-    maxHp: [22, 25],
-    hpRange: [23, 27], // A7+
+    maxHp: [28, 32],
+    hpRange: [29, 34], // A7+
     color: '#5a8a4a',
     aiType: 'random',
     moves: [
@@ -103,8 +105,8 @@ const ACT1_ENEMIES: EnemyDef[] = [
         name: '腐蚀喷吐',
         intent: {
           type: 'attack',
-          damage: 5,
-          description: '造成 5 点伤害，将 1 张「黏糊」洗入弃牌堆。',
+          damage: 7,
+          description: '造成 7 点伤害，将 1 张「黏糊」洗入弃牌堆。',
         },
         custom: 'acid_slime_corrosive_spit',
       },
@@ -113,8 +115,8 @@ const ACT1_ENEMIES: EnemyDef[] = [
         name: '冲撞',
         intent: {
           type: 'attack',
-          damage: 8,
-          description: '造成 8 点伤害。',
+          damage: 10,
+          description: '造成 10 点伤害。',
         },
       },
       {
@@ -130,12 +132,13 @@ const ACT1_ENEMIES: EnemyDef[] = [
   },
 
   // 尖刺史莱姆（中）— 不能分裂；随机使用烈焰冲撞/舔舐
+  // 数值经 wiki 核实：HP 28-32（A7+ 29-34）、烈焰冲撞 8（A2+ 10）、舔舐 1 沉重
   {
     id: 'spike_slime_m',
     acts: [1, 2],
     name: '尖刺史莱姆（中）',
-    maxHp: [22, 25],
-    hpRange: [23, 27], // A7+
+    maxHp: [28, 32],
+    hpRange: [29, 34], // A7+
     color: '#8a4a5a',
     aiType: 'random',
     moves: [
@@ -144,8 +147,8 @@ const ACT1_ENEMIES: EnemyDef[] = [
         name: '烈焰冲撞',
         intent: {
           type: 'attack',
-          damage: 6,
-          description: '造成 6 点伤害，将 1 张「黏糊」洗入弃牌堆。',
+          damage: 8,
+          description: '造成 8 点伤害，将 1 张「黏糊」洗入弃牌堆。',
         },
         custom: 'spike_slime_flame_tackle',
       },
@@ -155,8 +158,102 @@ const ACT1_ENEMIES: EnemyDef[] = [
         intent: {
           type: 'debuff',
           frail: 1,
-          description: '给予 1 层脆弱。',
+          description: '给予 1 层沉重。',
         },
+      },
+    ],
+  },
+
+  // ------------------------------------------------------------
+  // 小型史莱姆 — 只出现在「小型史莱姆」与「史莱姆群」两个遭遇组里，都不分裂
+  // wiki：Spike Slime (S) HP 10-14（A7+ 11-15）只有冲撞 5（A2+ 6）
+  //       Acid Slime (S)  HP 8-12 （A7+ 9-13） 舔舐 1 虚弱 / 冲撞 3（A2+ 4）
+  // ------------------------------------------------------------
+  {
+    id: 'spike_slime_s',
+    acts: [],
+    name: '尖刺史莱姆（小）',
+    maxHp: [10, 14],
+    hpRange: [11, 15], // A7+
+    color: '#8a4a5a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'tackle',
+        name: '冲撞',
+        intent: {
+          type: 'attack',
+          damage: 5,
+          description: '造成 5 点伤害。',
+        },
+      },
+    ],
+  },
+  {
+    id: 'acid_slime_s',
+    acts: [],
+    name: '酸液史莱姆（小）',
+    maxHp: [8, 12],
+    hpRange: [9, 13], // A7+
+    color: '#5a8a4a',
+    aiType: 'random',
+    moves: [
+      {
+        id: 'lick',
+        name: '舔舐',
+        intent: {
+          type: 'debuff',
+          weak: 1,
+          description: '给予 1 层虚弱。',
+        },
+      },
+      {
+        id: 'tackle',
+        name: '冲撞',
+        intent: {
+          type: 'attack',
+          damage: 3,
+          description: '造成 3 点伤害。',
+        },
+      },
+    ],
+  },
+
+  // 劫掠者 — 44-48（A7+ 46-50）。与抢劫犯同一套行为：
+  // 前两回合「抢夺」，之后 50% 猛冲 / 50% 烟雾弹，烟雾弹之后一回合逃跑。
+  // 偷窃量 15 金币（A17+ 20），由 thief_mug 的 custom 结算。
+  {
+    id: 'looter',
+    acts: [1, 2],
+    name: '劫掠者',
+    maxHp: [44, 48],
+    hpRange: [46, 50], // A7+
+    color: '#6a6a5a',
+    aiType: 'custom',
+    customAi: 'looter',
+    firstMove: 'mug',
+    moves: [
+      {
+        id: 'mug',
+        name: '抢夺',
+        intent: { type: 'attack', damage: 10, description: '造成 10 点伤害并窃取 15 金币。' },
+        custom: 'thief_mug',
+      },
+      {
+        id: 'lunge',
+        name: '猛冲',
+        intent: { type: 'attack', damage: 12, description: '造成 12 点伤害。' },
+      },
+      {
+        id: 'smoke_bomb',
+        name: '烟雾弹',
+        intent: { type: 'defend', block: 6, description: '获得 6 点格挡。' },
+      },
+      {
+        id: 'escape',
+        name: '逃跑',
+        intent: { type: 'unknown', description: '带着窃取的金币逃离战斗。' },
+        custom: 'thief_escape',
       },
     ],
   },
@@ -456,18 +553,24 @@ const ACT1_ENEMIES: EnemyDef[] = [
   },
 
   // ============================================================
-  // 史莱姆首领的分裂产物（acts 为空 = 不进任何随机池，只能由分裂生成）
+  // 史莱姆的大 / 中 / 小形态
+  //
+  // acts 为空是刻意的：这些形态**只能**由遭遇组指定或由分裂产生，
+  // 不会出现在「独立随机抽怪」的兜底池里（原版也是如此 ——
+  // 大史莱姆只来自第一幕困难池的「大型史莱姆」遭遇，小史莱姆只来自
+  // 「小型史莱姆 / 史莱姆群」两个遭遇）。
   // ============================================================
 
-  // 酸液史莱姆（大）
+  // 酸液史莱姆（大）— 65-69（A7+ 68-72）。生命 ≤50% 时分裂为 2 只中史莱姆。
   {
     id: 'acid_slime_l',
     name: '酸液史莱姆（大）',
-    acts: [], // 仅由史莱姆首领分裂产生
+    acts: [],
     maxHp: [65, 69],
     hpRange: [68, 72], // A7+
     color: '#5a8a4a',
     aiType: 'random',
+    split: { atHpPercent: 50, into: ['acid_slime_m', 'acid_slime_m'] },
     moves: [
       {
         id: 'corrosive_spit',
@@ -500,15 +603,16 @@ const ACT1_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 尖刺史莱姆（大）
+  // 尖刺史莱姆（大）— 64-70（A7+ 67-73）。生命 ≤50% 时分裂为 2 只中史莱姆。
   {
     id: 'spike_slime_l',
     name: '尖刺史莱姆（大）',
-    acts: [], // 仅由史莱姆首领分裂产生
+    acts: [],
     maxHp: [64, 70],
     hpRange: [67, 73], // A7+
     color: '#8a4a5a',
     aiType: 'random',
+    split: { atHpPercent: 50, into: ['spike_slime_m', 'spike_slime_m'] },
     moves: [
       {
         id: 'flame_tackle',
@@ -549,7 +653,8 @@ const ACT1_ENEMIES: EnemyDef[] = [
     aiType: 'pattern',
     firstMove: 'goop_spray',
     movePattern: ['goop_spray', 'preparing', 'slam'],
-    // 50% 血分裂由引擎在 executeEnemyTurn 里处理（不走 phase2 通道）
+    // 生命 ≤50% 时分裂为「酸液大 + 尖刺大」，各携带首领当前生命
+    split: { atHpPercent: 50, into: ['acid_slime_l', 'spike_slime_l'] },
     moves: [
       {
         id: 'goop_spray',

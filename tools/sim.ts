@@ -16,14 +16,17 @@ import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { ENCOUNTERS, encounterEnemyIds } from '../src/data/encounters';
+import { SPRITE_BOX, SPRITE_IDS, SHEET_SIZE } from '../src/data/sprites';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
 } from '../src/engine/mapgen';
 import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
 import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy } from '../src/engine/combat/damage';
-import { tickEnemyBuffsTurnStart } from '../src/engine/combat/buffs';
-import { pickNextMove, setIntentFromNextMove, executeEnemyTurn } from '../src/engine/combat/enemies';
+import { tickEnemyBuffsTurnStart, getBuff } from '../src/engine/combat/buffs';
+import { pickNextMove, setIntentFromNextMove, executeEnemyTurn, resolveReactiveEnemies } from '../src/engine/combat/enemies';
+import { generateEncounter } from '../src/engine/combat/encounter';
+import type { Encounter, EncounterSlot } from '../src/data/encounters';
 import { getAscensionMods, scaleEventPenalty } from '../src/engine/ascension';
 import {
   applyRelicOnAcquire, computeRelicFlags, getUnimplementedRelics,
@@ -94,6 +97,8 @@ function fingerprint(c: CombatState): string {
     // 「攻击/技能/能力/无色药水」的三选一候选（选完才加入手牌，中间态也要看得见）
     pc: c.potionChoices ? c.potionChoices.map(x => x.id).join(',') : null,
     autoPot: c.autoPotionUsed,
+    // 蠕动团的「寄生」把卡加进待加入队列（由 store 落盘到牌组），必须纳入指纹
+    pda: c.pendingDeckAdds,
     // 手牌要带上费用覆盖（疯狂/启蒙/预先考虑 都是改费用，不带就看不见）
     hand: c.hand.map(card => `${card.id}${card.upgraded ? '+' : ''}${card.costThisTurn ?? ''}|${card.costOverride ?? ''}`).join(','),
   });
@@ -2626,20 +2631,30 @@ function checkEncounters() {
     }
   }
 
-  // ---- 3. 所有遭遇组的 slots 都能实例化出 ≥1 只（防呆：写错 id / 空 slots）----
+  // ---- 3. 每个遭遇组都能被真的抽到（防呆：权重写 0 / id 重复导致某组永不出现）----
   {
-    let empty = 0;
+    const neverSeen: string[] = [];
     for (const act of [1, 2, 3]) {
       const t = ENCOUNTERS[act];
-      for (const enc of [...t.easy, ...t.hard]) {
-        const got = spawnEnemiesWithMeta('monster', act, new RNG(9001), 0, {
-          combatsIn: enc === t.easy[0] ? 0 : 99, // 保证从对应 Pool 抽
-        });
-        if (got.enemies.length === 0) { fail(area, `遭遇组「${enc.name}」实例化出 0 只敌人`); empty++; }
+      for (const which of ['easy', 'hard'] as const) {
+        const combatsIn = which === 'easy' ? 0 : 99;
+        const seen = new Set<string>();
+        for (let i = 0; i < 400; i++) {
+          const r = spawnEnemiesWithMeta('monster', act, new RNG(9100 + act * 1000 + i), 0, { combatsIn });
+          if (r.encId) seen.add(r.encId);
+        }
+        for (const enc of t[which]) {
+          if (!seen.has(enc.id)) neverSeen.push(`Act${act}/${which}/${enc.id}`);
+        }
       }
     }
     checks++;
-    if (empty === 0) console.log(`  [${area}] 三幕全部遭遇组都能实例化出 ≥1 只敌人`);
+    if (neverSeen.length > 0) {
+      fail(area, `以下遭遇组 400 次采样中一次都没抽到（权重/id 可疑）：${neverSeen.join(', ')}`);
+    } else {
+      const total = [1, 2, 3].reduce((n, a) => n + ENCOUNTERS[a].easy.length + ENCOUNTERS[a].hard.length, 0);
+      console.log(`  [${area}] 三幕共 ${total} 个遭遇组，400 次采样内全部可被抽到`);
+    }
   }
 
   // ---- 4. Easy Pool：前 N 场只出 Easy 组的组合；第 N+1 场起只出 Hard 组 ----
@@ -2661,26 +2676,23 @@ function checkEncounters() {
 
   // ---- 5. 组内规则：产出必须与「某个遭遇组能产出的集合」完全一致 ----
   // 做法：对每次采样，遍历该 Pool 所有组，看有没有哪一组「恰好能产出这个多重集」。
-  // 若一组都匹配不上，说明实例化偏离了定义（如 count 写错、pickOne 抽到候选外）。
+  // 若一组都匹配不上，说明实例化偏离了定义（如 count 写错、pickOne/bag 抽到候选外）。
   {
-    let unmatched: string[] = [];
-    let seenTagCorrect = 0, seenTagWrong = 0;
+    const unmatched: string[] = [];
+    let tagOk = 0, tagBad = 0;
     for (const act of [1, 2, 3]) {
       for (let i = 0; i < 120; i++) {
         for (const which of ['easy', 'hard'] as const) {
           const combatsIn = which === 'easy' ? 0 : 99;
           const r = spawnEnemiesWithMeta('monster', act, new RNG(3000 + act * 100 + i), 0, { combatsIn });
           const ids = r.enemies.map(e => e.def.id);
-          if (!belongsToPool(act, which, ids)) {
+          const matched = (ENCOUNTERS[act][which] as Encounter[]).filter(enc => encounterCanProduce(enc, ids));
+          if (matched.length === 0) {
             unmatched.push(`Act${act}/${which}: ${ids.join('+')}`);
-          }
-          // tag 必须与命中的那个遭遇组一致
-          const t = ENCOUNTERS[act];
-          const matched = t[which].filter(enc => encounterCanProduce(enc, ids));
-          if (matched.length > 0) {
-            const expectTag = matched[0].tag;
-            if (r.tag === expectTag) seenTagCorrect++;
-            else if (r.tag !== undefined || expectTag !== undefined) seenTagWrong++;
+          } else if (matched.some(enc => enc.tag === r.tag)) {
+            tagOk++;
+          } else {
+            tagBad++;
           }
         }
       }
@@ -2689,12 +2701,14 @@ function checkEncounters() {
     if (unmatched.length > 0) {
       fail(area, `${unmatched.length} 次采样产出的组合不属于任何遭遇组，例如 ${unmatched.slice(0, 3).join(' | ')}`);
     } else {
-      console.log(`  [${area}] 720 次采样全部命中某个遭遇组的定义（标记一致性 ${seenTagCorrect} 次）`);
+      console.log(`  [${area}] 720 次采样全部命中某个遭遇组的定义（tag 一致 ${tagOk} 次）`);
     }
     checks++;
-    if (seenTagWrong > 0) fail(area, `遭遇组 tag 与实际组不符 ${seenTagWrong} 次`);
+    if (tagBad > 0) fail(area, `遭遇组 tag 与实际产出的组不符 ${tagBad} 次`);
+  }
 
-    // 虱子：只能产出绿/红虱
+  // ---- 6. 虱子：只能产出绿/红虱 ----
+  {
     let badLouse = 0;
     for (let i = 0; i < 60; i++) {
       const r = spawnEnemiesWithMeta('monster', 1, new RNG(3500 + i), 0, { combatsIn: 3 });
@@ -2709,16 +2723,15 @@ function checkEncounters() {
     else console.log(`  [${area}] 虱子遭遇组只产出绿虱/红虱`);
   }
 
-  // ---- 6. 不再出现「原版没有的组合」：同种敌人多只时应来自明确的遭遇组 ----
-  // 允许的复数同种敌人（来自与原版一致的遭遇组）：
-  //   虱子（绿/红混搭，原版「3 Louse」每只独立随机色）、3 只鸟、3 只邪教徒、
-  //   3 只暗影、颚虫群、小鬼帮（4 只）、共生体（3~4 只）
+  // ---- 7. 不再出现「原版没有的复数同种组合」----
+  // 允许出现 ≥3 只的敌人，必须来自原版就有多只同种的遭遇组：
+  //   3 只虱子 / 3 只鸟 / 3 只邪教徒 / 3 只暗影 / 颚虫群 / 史莱姆群的 3 只尖刺（小）
+  // 小鬼帮与共生体走的是「带多重度的袋子」，同种上限 2 —— 出现 3 只即回归。
   {
     const allowedTriples = new Set([
       'green_louse', 'red_louse',
       'cultist', 'byrd', 'darkling', 'jaw_worm',
-      'fat_gremlin', 'mad_gremlin', 'sneaky_gremlin', 'shield_gremlin', 'gremlin_wizard',
-      'repulsor', 'exploder', 'spiker',
+      'spike_slime_s',
     ]);
     let bad = 0;
     for (const act of [1, 2, 3]) {
@@ -2736,50 +2749,126 @@ function checkEncounters() {
       }
     }
     checks++;
-    if (bad === 0) console.log(`  [${area}] 360 次采样未出现原版没有的复数同种组合`);
+    if (bad === 0) console.log(`  [${area}] 360 次采样未出现原版没有的复数同种组合（袋子上限生效）`);
   }
 
-  // ---- 7. 族群互斥：连续两场不同族（原版「不连续同类」规则）----
+  // ---- 8. 第一幕互斥规则（notAfter）----
+  // 上一场是 X 时，本组不应出现（原版 wiki「Rules of Monster Encounters」）
   {
-    // 打一场 louse 后，下一场不应再是 louse
+    const cases: [string, string[]][] = [
+      ['three_louses', ['two_louses']],
+      ['large_slime', ['small_slimes']],
+      ['swarm_of_slimes', ['small_slimes']],
+      ['exordium_thugs', ['looter']],
+      ['exordium_thugs', ['blue_slaver']],
+      ['red_slaver', ['blue_slaver']],
+    ];
     let violated = 0;
-    let sawLouse = 0;
-    for (let i = 0; i < 80; i++) {
-      const first = spawnEnemiesWithMeta('monster', 1, new RNG(7000 + i), 0, { combatsIn: 3 });
-      if (first.tag !== 'louse') continue;
-      sawLouse++;
-      const second = spawnEnemiesWithMeta('monster', 1, new RNG(7500 + i), 0, {
-        combatsIn: 4, lastTag: first.tag,
-      });
-      if (second.tag === 'louse') violated++;
+    const detail: string[] = [];
+    for (const [badId, hist] of cases) {
+      for (let i = 0; i < 200; i++) {
+        const r = generateEncounter(1, 3, new RNG(9200 + i * 7 + badId.length), hist, 0);
+        if (r.id === badId) { violated++; detail.push(`${hist.join(',')}→${badId}`); }
+      }
     }
     checks++;
-    if (sawLouse > 0 && violated > 0) {
-      fail(area, `上一场是虱子时，下一场仍抽到虱子 ${violated} 次（原版不允许连续同类）`);
+    if (violated > 0) {
+      fail(area, `第一幕互斥规则被违反 ${violated} 次：${[...new Set(detail)].slice(0, 4).join(' | ')}`);
     } else {
-      console.log(`  [${area}] 族群互斥生效（采样到 ${sawLouse} 次虱子起手，无连续同类）`);
+      console.log(`  [${area}] 第一幕 ${cases.length} 条互斥规则（notAfter）全部生效`);
     }
   }
 
-  // ---- 8. store 层：combatsThisAct 只统计普通战 ----
+  // ---- 9. 通用规则：同一场遭遇不能在紧接着的 2 场里重复 ----
+  {
+    let violated = 0;
+    for (let i = 0; i < 240; i++) {
+      const last = ['snake_plant', 'snecko'][i % 2];
+      const r = generateEncounter(2, 9, new RNG(9400 + i), [last], 0);
+      if (r.id === last) violated++;
+    }
+    // 连打三场，任意相邻两场不应相同（用真实产出的 id 串起来）
+    let chainViolated = 0;
+    for (let i = 0; i < 120; i++) {
+      const rng = new RNG(9500 + i);
+      let hist: string[] = [];
+      for (let k = 0; k < 6; k++) {
+        const r = generateEncounter(1, 9, rng, hist, 0);
+        // 规则是「最近 2 场不重复」，所以只比对 hist 的最后 2 项
+        if (hist.slice(-2).includes(r.id)) chainViolated++;
+        hist = [...hist, r.id].slice(-3);
+      }
+    }
+    checks += 2;
+    if (violated > 0) fail(area, `上一场是 ${'snake_plant/snecko'} 时仍抽到同一场 ${violated} 次`);
+    if (chainViolated > 0) fail(area, `连打 6 场中出现相邻重复 ${chainViolated} 次`);
+    if (violated === 0 && chainViolated === 0) {
+      console.log(`  [${area}] 「同一场遭遇 2 场之内不重复」生效（含 120×6 场连续抽样）`);
+    }
+  }
+
+  // ---- 10. 颚虫群的「低吼」开局增益按飞升三档取值 ----
+  {
+    const findHorde = (asc: number) => {
+      for (let i = 0; i < 1200; i++) {
+        const r = spawnEnemiesWithMeta('monster', 3, new RNG(9600 + i), asc, { combatsIn: 9 });
+        if (r.encId === 'jaw_worm_horde') return r;
+      }
+      return null;
+    };
+    const tiers: [number, number, number][] = [[0, 3, 6], [2, 4, 6], [17, 5, 9]];
+    for (const [asc, str, blk] of tiers) {
+      const r = findHorde(asc);
+      if (!r) {
+        fail(area, `A${asc}：1200 次采样都没抽到「颚虫群」，无法验证低吼`);
+      } else {
+        if (r.enemies.length !== 3) {
+          fail(area, `A${asc} 颚虫群应为 3 只颚虫，实测 ${r.enemies.length}`);
+        }
+        const bad = r.enemies.filter(e => getBuff(e.buffs, 'strength') !== str || e.block !== blk);
+        if (bad.length > 0) {
+          fail(area, `A${asc} 颚虫群低吼应为 +${str} 力量 / ${blk} 格挡，实测 `
+            + `${getBuff(bad[0].buffs, 'strength')} 力量 / ${bad[0].block} 格挡`);
+        }
+      }
+      checks++;
+    }
+    console.log(`  [${area}] 颚虫群低吼三档（A0 3/6、A2 4/6、A17 5/9）已断言`);
+  }
+
+  // ---- 11. store 层：combatsThisAct 只统计普通战；遭遇历史随开局清零 ----
   {
     const g = useGame.getState();
     g.startGame('ironclad', 0, 'ENCTEST');
     eq(area, '开局 combatsThisAct', useGame.getState().combatsThisAct, 0);
-    eq(area, '开局 lastEncounterTag', useGame.getState().lastEncounterTag, null);
+    eq(area, '开局 encounterHistory 长度', (useGame.getState().encounterHistory ?? []).length, 0);
   }
 }
 
 /** 该遭遇组「是否可能产出这个敌人 id 多重集」（宽松判定：逐槽位存在性匹配） */
-function encounterCanProduce(
-  enc: import('../src/data/encounters').Encounter,
-  ids: string[]
-): boolean {
+function encounterCanProduce(enc: Encounter, ids: string[]): boolean {
+  for (const slots of enc.variants ?? [enc.slots ?? []]) {
+    if (slotsCanProduce(slots, ids)) return true;
+  }
+  return false;
+}
+
+function slotsCanProduce(slots: EncounterSlot[], ids: string[]): boolean {
   const pool = [...ids];
-  for (const s of enc.slots) {
+  for (const s of slots) {
     const n = s.count ?? 1;
-    if (s.pickOne) {
-      // 逐只从候选里取：候选里有就消耗一个
+    if (s.bag) {
+      // 袋子：不放回，按每种的多重度设上限（同种个体不能超过 n 只）
+      const cap = new Map<string, number>();
+      for (const b of s.bag) cap.set(b.id, (cap.get(b.id) ?? 0) + b.n);
+      for (let i = 0; i < n; i++) {
+        const idx = pool.findIndex(id => (cap.get(id) ?? 0) > 0);
+        if (idx < 0) return false;
+        const id = pool[idx];
+        cap.set(id, (cap.get(id) ?? 0) - 1);
+        pool.splice(idx, 1);
+      }
+    } else if (s.pickOne) {
       for (let i = 0; i < n; i++) {
         const idx = pool.findIndex(id => s.pickOne!.includes(id));
         if (idx < 0) return false;
@@ -2810,7 +2899,366 @@ function belongsToPool(
 ): boolean {
   const t = ENCOUNTERS[act];
   if (!t) return false;
-  return t[which].some(enc => encounterCanProduce(enc, ids));
+  return (t[which] as Encounter[]).some(enc => encounterCanProduce(enc, ids));
+}
+
+// ============================================================
+// 补全敌人的定向断言（小型史莱姆 / 劫掠者 / 巨口 / 尖塔增生 / 瞬逝 / 蠕动团）
+// 数值全部对照 slaythespire.wiki.gg 的对应页面（?action=raw）
+// ============================================================
+function checkNewMonsters() {
+  const area = '补全敌人';
+
+  /** 造一个血厚到不会被打死的玩家，便于连续跑多个回合 */
+  const tankPlayer = () => ({ ...makePlayer('ironclad'), hp: 9999, maxHp: 9999 });
+
+  const fresh = (defId: string, ascension = 0) => {
+    const rng = new RNG(31337);
+    const def = getEnemy(defId);
+    if (!def) throw new Error(`找不到敌人 ${defId}`);
+    const c = initCombat(tankPlayer(), [createEnemy(def, ascension, rng)], rng, ascension);
+    return { c, rng };
+  };
+
+  // ---- 1. 数据与 wiki 一致（HP / 关键字段）----
+  {
+    const expectHp: [string, [number, number], [number, number] | null][] = [
+      ['spike_slime_s', [10, 14], [11, 15]],
+      ['acid_slime_s', [8, 12], [9, 13]],
+      ['spike_slime_m', [28, 32], [29, 34]],
+      ['acid_slime_m', [28, 32], [29, 34]],
+      ['spike_slime_l', [64, 70], [67, 73]],
+      ['acid_slime_l', [65, 69], [68, 72]],
+      ['looter', [44, 48], [46, 50]],
+      ['the_maw', [300, 300], null],
+      ['spire_growth', [170, 170], [190, 190]],
+      ['transient', [999, 999], null],
+      ['writhing_mass', [160, 160], [175, 175]],
+    ];
+    let bad = 0;
+    for (const [id, hp, asc] of expectHp) {
+      const def = getEnemy(id);
+      if (!def) { fail(area, `缺少敌人定义 ${id}`); bad++; continue; }
+      if (def.maxHp[0] !== hp[0] || def.maxHp[1] !== hp[1]) {
+        fail(area, `${id} 生命应为 [${hp.join(', ')}]，实测 [${def.maxHp.join(', ')}]`);
+        bad++;
+      }
+      if (asc && (!def.hpRange || def.hpRange[0] !== asc[0] || def.hpRange[1] !== asc[1])) {
+        fail(area, `${id} 升档生命应为 [${asc.join(', ')}]，实测 ${def.hpRange ? '[' + def.hpRange.join(', ') + ']' : '无'}`);
+        bad++;
+      }
+    }
+    checks++;
+    if (bad === 0) console.log(`  [${area}] ${expectHp.length} 个补全敌人的生命值与 wiki 一致`);
+  }
+
+  // ---- 2. 大史莱姆半血分裂为 2 只中史莱姆（携带当前生命）----
+  {
+    for (const [big, mid] of [['acid_slime_l', 'acid_slime_m'], ['spike_slime_l', 'spike_slime_m']] as const) {
+      const { c, rng } = fresh(big);
+      const e0 = c.enemies[0];
+      const at = Math.floor(e0.maxHp * 0.5);          // 恰好 50%
+      let c2 = { ...c, enemies: [{ ...e0, currentHp: at }] };
+      c2 = executeEnemyTurn(c2, c2.enemies[0], rng);
+      const ids = c2.enemies.map(e => e.def.id);
+      if (ids.length !== 2 || !ids.every(id => id === mid)) {
+        fail(area, `${big} 半血应分裂为 2 只 ${mid}，实测 ${ids.join('+') || '无'}`);
+      }
+      const hpOk = c2.enemies.every(e => e.currentHp === at && e.maxHp === at);
+      if (!hpOk) {
+        fail(area, `${big} 分裂产物应携带当前生命 ${at}，实测 ${c2.enemies.map(e => e.currentHp).join(',')}`);
+      }
+      checks += 2;
+    }
+    // 中/小史莱姆永不分裂
+    for (const id of ['spike_slime_m', 'acid_slime_m', 'spike_slime_s', 'acid_slime_s']) {
+      const def = getEnemy(id);
+      if (def?.split) fail(area, `${id} 不应有分裂配置（原版中/小史莱姆不分裂）`);
+      checks++;
+    }
+    console.log(`  [${area}] 大史莱姆半血分裂 / 中·小史莱姆不分裂 已断言`);
+  }
+
+  // ---- 3. 史莱姆首领半血分裂为「酸液大 + 尖刺大」----
+  {
+    const { c, rng } = fresh('slime_boss');
+    const e0 = c.enemies[0];
+    const at = Math.floor(e0.maxHp * 0.5);
+    let c2 = { ...c, enemies: [{ ...e0, currentHp: at }] };
+    c2 = executeEnemyTurn(c2, c2.enemies[0], rng);
+    const ids = c2.enemies.map(e => e.def.id).sort();
+    if (ids.join(',') !== 'acid_slime_l,spike_slime_l') {
+      fail(area, `史莱姆首领半血应分裂为酸液大+尖刺大，实测 ${ids.join('+') || '无'}`);
+    }
+    checks++;
+  }
+
+  // ---- 4. 瞬逝：伤害逐回合 +10；活满 5 回合后消亡 ----
+  {
+    const { c, rng } = fresh('transient');
+    // 生命 999 且玩家血厚，可以安全连跑 6 个回合
+    let st = c;
+    const dmgSeen: number[] = [];
+    for (let turn = 0; turn < 5; turn++) {
+      st = endTurn(st, rng);
+      const e = st.enemies[0];
+      if (!e) { fail(area, `瞬逝在第 ${turn + 1} 回合前就消失了`); break; }
+      dmgSeen.push(e.intent.damage ?? -1);            // 「下一回合」将打出的伤害
+    }
+    // 第 1 回合实际打出 30，其后 intent 依次为 40/50/60/70
+    const expect = [40, 50, 60, 70];
+    if (dmgSeen.slice(0, 4).join(',') !== expect.join(',')) {
+      fail(area, `瞬逝伤害递增应为 ${expect.join('/')}（首回合 30），实测 ${dmgSeen.join('/')}`);
+    }
+    checks++;
+    const after = endTurn(st, rng);
+    if (after.enemies.length !== 0) {
+      fail(area, `瞬逝应在活满 5 回合后消亡，第 6 回合仍存活 ${after.enemies.length} 只`);
+    }
+    checks++;
+    console.log(`  [${area}] 瞬逝伤害递增（30→40→50→60→70）与 5 回合后消亡 已断言`);
+  }
+
+  // ---- 5. 巨口「狼吞虎咽」段数 = ceil(回合数/2)；首招固定咆哮 ----
+  {
+    const def = getEnemy('the_maw');
+    if (!def) { fail(area, '缺少巨口定义'); }
+    else {
+      const rng = new RNG(7);
+      const expectHits = [1, 1, 2, 2, 3, 3];
+      let bad = 0;
+      for (let turns = 0; turns < expectHits.length; turns++) {
+        let e = createEnemy(def, 0, rng);
+        e = { ...e, moveHistory: Array(turns).fill('roar'), nextMoveId: 'nom_nom' };
+        e = setIntentFromNextMove(e);
+        const hits = e.intent.hits ?? 0;
+        if (hits !== expectHits[turns]) {
+          fail(area, `巨口第 ${turns + 1} 回合狼吞虎咽应为 ${expectHits[turns]} 段，实测 ${hits}`);
+          bad++;
+        }
+      }
+      checks++;
+      if (bad === 0) console.log(`  [${area}] 巨口狼吞虎咽段数（1/1/2/2/3/3）与回合数对应`);
+    }
+    const { c } = fresh('the_maw');
+    if (c.enemies[0].intent.description?.includes('虚弱') !== true) {
+      fail(area, `巨口首招应为「咆哮」（给虚弱/沉重），实测说明：${c.enemies[0].intent.description}`);
+    }
+    checks++;
+  }
+
+  // ---- 6. 尖塔增生「收束」：施加 10 层，回合结束扣 10 血且不衰减、不过格挡 ----
+  {
+    const { c, rng } = fresh('spire_growth');
+    let st = { ...c, enemies: [{ ...c.enemies[0], nextMoveId: 'constrict' }] };
+    st = { ...st, enemies: st.enemies.map(e => setIntentFromNextMove(e)) };
+    st = executeEnemyTurn(st, st.enemies[0], rng);
+    const cur = getBuff(st.playerBuffs, 'constricted');
+    if (cur !== 10) {
+      fail(area, `收束应施加 10 层 Constricted，实测 ${cur}`);
+    }
+    checks++;
+    const hpBefore = st.playerHp;
+    let st2 = { ...st, playerBlock: 40 };
+    st2 = endTurn(st2, rng);
+    if (hpBefore - st2.playerHp !== 10) {
+      fail(area, `收束每回合结束应失去 10 点生命（且不走格挡），实测失去 ${hpBefore - st2.playerHp}`);
+    }
+    checks++;
+    if (getBuff(st2.playerBuffs, 'constricted') !== 10) {
+      fail(area, `收束不应随回合衰减（Intensity 类且整场保留），实测 ${getBuff(st2.playerBuffs, 'constricted')}`);
+    }
+    checks++;
+    console.log(`  [${area}] 尖塔增生收束（10 层 / 每回合掉 10 血 / 不衰减 / 不过格挡）已断言`);
+  }
+
+  // ---- 7. 蠕动团：寄生进待加入队列；反应在受击后打标记并被兑现 ----
+  {
+    const { c, rng } = fresh('writhing_mass');
+    const e0 = c.enemies[0];
+    if (getBuff(e0.buffs, 'malleable') !== 4) {
+      fail(area, `蠕动团开局柔韧应为 4 层，实测 ${getBuff(e0.buffs, 'malleable')}`);
+    }
+    if (getBuff(e0.buffs, 'reactive') <= 0) {
+      fail(area, '蠕动团缺少「反应」buff');
+    }
+    checks += 2;
+
+    let st = { ...c, enemies: [{ ...e0, nextMoveId: 'parasite' }] };
+    st = { ...st, enemies: st.enemies.map(e => setIntentFromNextMove(e)) };
+    st = executeEnemyTurn(st, st.enemies[0], rng);
+    if (!st.pendingDeckAdds.includes('parasite')) {
+      fail(area, `蠕动团「寄生」应把 parasite 加入 pendingDeckAdds，实测 [${st.pendingDeckAdds.join(',')}]`);
+    }
+    checks++;
+
+    const hit = dealDamageToEnemy(st.enemies[0], 10);
+    if (hit.enemy.aiState?.reactiveHit !== true) {
+      fail(area, '蠕动团受攻击伤害后应留下 reactiveHit 标记');
+    }
+    checks++;
+    const resolved = resolveReactiveEnemies({ ...st, enemies: [hit.enemy] }, rng);
+    const eAfter = resolved.enemies[0];
+    if (eAfter.aiState?.reactiveHit === true) {
+      fail(area, 'resolveReactiveEnemies 应清除 reactiveHit 标记（否则会反复重掷）');
+    }
+    if (!eAfter.nextMoveId || !eAfter.intent) {
+      fail(area, '反应重掷后该敌人应有合法的 nextMoveId 与 intent');
+    }
+    checks += 2;
+    console.log(`  [${area}] 蠕动团柔韧 4 / 寄生入队 / 反应标记与兑现 已断言`);
+  }
+
+  // ---- 8. 劫掠者：前两回合抢夺，烟雾弹之后逃跑 ----
+  {
+    const def = getEnemy('looter');
+    if (!def) { fail(area, '缺少劫掠者定义'); }
+    else if (!(def.acts ?? []).includes(1) || !(def.acts ?? []).includes(2)) {
+      fail(area, `劫掠者应出现在第一/第二幕，实测 acts=[${(def.acts ?? []).join(',')}]`);
+    }
+    checks++;
+    const { c, rng } = fresh('looter');
+    let st = c;
+    const seq: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const e = st.enemies[0];
+      if (!e) break;
+      seq.push(e.nextMoveId ?? '?');
+      if (e.isEscaped) break;
+      st = endTurn(st, rng);
+    }
+    const firstTwo = seq.slice(0, 2);
+    if (firstTwo.join(',') !== 'mug,mug') {
+      fail(area, `劫掠者前两回合应都是「抢夺」，实测 ${firstTwo.join(',') || '无'}`);
+    }
+    if (!seq.includes('escape')) {
+      fail(area, `劫掠者应最终逃跑（烟雾弹后一回合），序列 ${seq.join('→')}`);
+    }
+    checks += 2;
+    console.log(`  [${area}] 劫掠者出招序列 ${seq.join('→')}（前两回合抢夺、最终逃跑）`);
+  }
+
+  // ---- 9. 7 个补全敌人的每个招式都实调一遍，不应出现「未实现 / 数据缺失」----
+  // （数据里写了 custom、引擎里没有 case 时会落到 default 分支打 [未实现]）
+  {
+    const ids = ['spike_slime_s', 'acid_slime_s', 'looter', 'the_maw', 'spire_growth', 'transient', 'writhing_mass'];
+    let bad = 0;
+    for (const id of ids) {
+      const def = getEnemy(id);
+      if (!def) { fail(area, `缺少敌人定义 ${id}`); bad++; continue; }
+      for (const m of def.moves) {
+        const { c, rng } = fresh(id);
+        let st = { ...c, enemies: [{ ...c.enemies[0], nextMoveId: m.id }] };
+        st = { ...st, enemies: st.enemies.map(e => setIntentFromNextMove(e)) };
+        st = executeEnemyTurn(st, st.enemies[0], rng);
+        const badLog = st.combatLog.filter(l => l.text.includes('[未实现]') || l.text.includes('[数据缺失]'));
+        if (badLog.length > 0) {
+          fail(area, `${id}·${m.name} 打出后日志出现：${badLog[0].text}`);
+          bad++;
+        }
+      }
+    }
+    checks++;
+    if (bad === 0) console.log(`  [${area}] 7 个补全敌人的全部招式实调无「未实现 / 数据缺失」`);
+  }
+}
+
+// ============================================================
+// 怪物立绘覆盖：第二 / 第三幕的精英与首领必须有专属立绘
+// （否则它们会落到邪教徒兜底立绘上 —— 精英/BOSS 显示成小怪非常显眼）
+// ============================================================
+function checkSprites() {
+  const area = '怪物立绘';
+
+  // ---- 1. 第二 / 第三幕的精英与首领全部有专属立绘 ----
+  {
+    const missing: string[] = [];
+    for (const def of ENEMIES) {
+      const acts = def.acts ?? [];
+      const highTier = def.isBoss || def.isElite;
+      if (!highTier) continue;
+      if (!acts.some(a => a >= 2) && !def.bossParty?.length) continue;
+      if (!SPRITE_IDS.includes(def.id)) missing.push(`${def.id}(${def.name})`);
+    }
+    checks++;
+    if (missing.length > 0) {
+      fail(area, `第二/三幕的精英或首领没有专属立绘，会落到兜底：${missing.join('、')}`);
+    } else {
+      console.log(`  [${area}] 第二/三幕的精英与首领全部有专属立绘`);
+    }
+  }
+
+  // ---- 2. Boss 战同伴 / 召唤物也有立绘（否则战斗中会突然出现邪教徒）----
+  {
+    const minions = ['deca', 'bronze_orb', 'torch_head', 'dagger'];
+    const missing = minions.filter(id => !SPRITE_IDS.includes(id));
+    checks++;
+    if (missing.length > 0) fail(area, `以下同伴/召唤物没有立绘：${missing.join('、')}`);
+    else console.log(`  [${area}] Boss 同伴与召唤物（${minions.join('、')}）均有立绘`);
+  }
+
+  // ---- 3. 所有坐标框都落在图内 ----
+  {
+    let bad = 0;
+    for (const [id, ref] of Object.entries(SPRITE_BOX)) {
+      const [x, y, w, h] = ref.box;
+      if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > SHEET_SIZE || y + h > SHEET_SIZE) {
+        fail(area, `${id} 的立绘框超出 ${SHEET_SIZE}×${SHEET_SIZE}：${ref.box.join(',')}`);
+        bad++;
+      }
+    }
+    checks++;
+    if (bad === 0) console.log(`  [${area}] ${SPRITE_IDS.length} 个立绘框均在素材表范围内`);
+  }
+
+  // ---- 4. 同一张素材表上的框不重叠 ----
+  //  · 完全相同的框 = 刻意的立绘复用（召唤物/同伴用召唤者的立绘），跳过
+  //  · 轻微重叠（≤ 较小框的 5%）= 相邻精灵的包围盒互相探入一点。
+  //    实测（见 .workbuddy 的 audit 脚本，逐像素统计「框内属于别的连通域的像素」）：
+  //      最严重的一对是黄蜂/骷髅骑士，探入 3px 宽（源图 481px → 显示 120px 时不足 1px，
+  //      肉眼不可见）；其余各对都更小。既有的 Monster.png 本身也有同类情况且更明显
+  //      （哨兵 15%、酸液中 7%），属于「包围盒裁切」这个方案的固有特性。
+  //    因此这里只报信息，不判失败。
+  //  · 明显重叠（> 5%）= 坐标分析算错了，判失败
+  {
+    let overlap = 0;
+    const notes: string[] = [];
+    const bySheet: Record<string, [string, number[]][]> = {};
+    for (const [id, ref] of Object.entries(SPRITE_BOX)) {
+      (bySheet[ref.sheet] ??= []).push([id, ref.box as unknown as number[]]);
+    }
+    for (const list of Object.values(bySheet)) {
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const [idA, a] = list[i], [idB, b] = list[j];
+          if (a.join(',') === b.join(',')) continue;             // 刻意的立绘复用
+          const ox = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
+          const oy = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+          if (ox <= 0 || oy <= 0) continue;
+          const ratio = (ox * oy) / Math.min(a[2] * a[3], b[2] * b[3]);
+          if (ratio <= 0.05) {
+            notes.push(`${idA}/${idB} 探入 ${ox}×${oy}px（${(ratio * 100).toFixed(1)}%）`);
+          } else {
+            fail(area, `${idA} 与 ${idB} 的立绘框明显重叠：${a.join(',')} vs ${b.join(',')}`);
+            overlap++;
+          }
+        }
+      }
+    }
+    checks++;
+    if (overlap === 0) {
+      console.log(`  [${area}] 同表内的立绘框互不重叠（刻意的复用已排除）`);
+      if (notes.length > 0) console.log(`  [${area}] 相邻精灵包围盒轻微探入（显示时不足 1px）：${notes.join('；')}`);
+    }
+  }
+
+  // ---- 5. 仍未配置立绘的敌人（信息项，不是缺陷：这批素材只覆盖高等级怪）----
+  {
+    const noSprite = ENEMIES
+      .filter(e => !SPRITE_IDS.includes(e.id))
+      .map(e => `${e.name}(${e.id})`);
+    console.log(`  [${area}] 暂用兜底立绘的敌人 ${noSprite.length} 个：${noSprite.join('、')}`);
+  }
 }
 
 // ============================================================
@@ -2827,6 +3275,8 @@ export default async function main() {
   checkEnemyMoveEffects();
   checkEnemyBlockLifecycle();
   checkEncounters();
+  checkNewMonsters();
+  checkSprites();
   checkConditionalCards();
   checkMap();
   checkPotions();

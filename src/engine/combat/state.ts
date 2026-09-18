@@ -87,6 +87,7 @@ export function initCombat(
     potions: player.potions,
     autoPotionUsed: null,
     potionChoices: null,
+    pendingDeckAdds: [],
   };
 
   // 常驻遗物（整场有效）：把 maxEnergy / drawPerTurnBonus 等一次性抬上去。
@@ -116,8 +117,13 @@ export function initCombat(
   // 首回合手牌抽完后的遗物（赌徒筹码）——必须在此处，之前手牌是空的
   state = applyAfterInitialDrawRelics(state, rng);
 
-  // 设置敌人意图
-  state.enemies = state.enemies.map(e => setIntentFromNextMove(e));
+  // 设置敌人意图。
+  // 没有声明 firstMove 的敌人，开局招式由 AI 决定 —— 否则 nextMoveId 为空，
+  // executeEnemyTurn 里「按 nextMoveId 找 usedMove」会落空，首回合的招式 custom
+  // 被静默跳过（尖塔增生的「收束」、蠕动团的「寄生」都是这么漏掉的）。
+  state.enemies = state.enemies.map(e =>
+    setIntentFromNextMove(e.nextMoveId ? e : pickNextMove(e, rng, state.ascension))
+  );
 
   return state;
 }

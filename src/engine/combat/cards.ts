@@ -19,7 +19,7 @@ import {
 import { channelOrb, evokeRightmostOrb, increaseMaxOrbs } from './orbs';
 import { enterStance, getStanceDamageMultiplier, addMantra } from './stances';
 import { getCard, getCardsForCharacter, getColorlessRewardPool, ALL_CARDS } from '../../data/cards';
-import { sweepDeadEnemies, reflectEnemyThorns } from './enemies';
+import { sweepDeadEnemies, reflectEnemyThorns, resolveReactiveEnemies } from './enemies';
 import {
   dispatchOnPlayCardRelics, dispatchOnKillRelics, dispatchOnDiscardRelics,
   hasRelic, getRelicCounter, setRelicCounter,
@@ -767,6 +767,9 @@ export function playCard(
 
   // 移除死亡敌人
   newState = cleanupDeadEnemies(newState, log);
+
+  // 反应（蠕动团）：本张牌对它造成过攻击伤害 → 重掷意图
+  newState = resolveReactiveEnemies(newState, rng);
 
   newState.combatLog = [...newState.combatLog, ...log].slice(-50); // 限制日志长度
   return newState;

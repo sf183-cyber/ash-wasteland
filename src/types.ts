@@ -328,9 +328,24 @@ export interface EnemyDef {
     barricade?: number;
     /** 柔韧：受到攻击伤害时获得等量格挡，随后本回合内层数递减（蛇草/蠕动团块） */
     malleable?: number;
+    /** 反应：受到攻击伤害时重掷自身意图（蠕动团） */
+    reactive?: number;
   };
   /** 开局自带的格挡（球形守卫 40） */
   startBlock?: number;
+  /**
+   * 半血分裂：当前生命 ≤ maxHp * atHpPercent / 100 时，自身消失并生成 into 里的敌人
+   * （生成物携带自身当前生命作为最大生命，原版规则）。
+   * 史莱姆首领 → 2 只大史莱姆；大史莱姆 → 2 只中史莱姆；中/小史莱姆不分裂。
+   */
+  split?: { atHpPercent: number; into: string[] };
+  /**
+   * 消退：存活 N 个回合后自动消亡（瞬逝）。A17+ 为 N+1 回合。
+   * 计数由 createEnemy 写进 aiState.turnsLeft。
+   */
+  fadingTurns?: number;
+  /** 开局自带的 aiState（自定义 AI 的初始内部状态） */
+  startAiState?: Record<string, number | string | boolean>;
   // Boss 专属
   phase2HpThreshold?: number;  // 第二阶段触发血量
   phase2FirstMove?: string;   // 第二阶段首招（进入 phase2 后第一招强制出这招）
@@ -602,6 +617,11 @@ export interface CombatState {
   autoPotionUsed: string | null;
   // 「攻击/技能/能力/无色药水」的三选一候选，由 UI 选完才加入手牌
   potionChoices: CardDef[] | null;
+  /**
+   * 战斗中产生的「永久加入牌组」的卡（蠕动团的「寄生」）。
+   * 由 store 订阅统一落盘到 player.deck 后清空 —— 与 potionGrants / autoPotionUsed 同一套交接模式。
+   */
+  pendingDeckAdds: string[];
 }
 
 export interface LogEntry {
@@ -737,8 +757,13 @@ export interface GameState {
    * 只统计普通战（monster 节点），精英与 Boss 不计入。
    */
   combatsThisAct: number;
-  /** 上一场普通战的族群标签（原版「不连续同类」规则用），无则 null */
-  lastEncounterTag: 'louse' | 'slime' | 'gremlin' | 'thief' | null;
+  /**
+   * 本幕最近若干场（最多 3 场）普通战的**遭遇组 id**，最新在最后。
+   * 驱动原版两条规则：
+   *   ① 第一幕互斥（如「2 只虱子」之后不接「3 只虱子」）
+   *   ② 同一场遭遇不能在紧接着的 2 场里重复
+   */
+  encounterHistory: string[];
   // 商店
   shopState: ShopState | null;
   // 战斗结果

@@ -284,6 +284,21 @@ export interface EnemyMove {
   intent: EnemyIntent;
   // 自定义执行逻辑（在 engine/enemies.ts 中 switch）
   custom?: string;
+  /**
+   * 该招式在飞升档下的**逐招覆盖值**。
+   *
+   * 原版 A2/A3/A4（伤害更高）与 A17/A18/A19（招式更强）是**逐个敌人、逐个招式**定义的：
+   * 同一个 A2 下，有的招式 +1、有的 +2、有的完全不变（例：复仇女神的镰刀 45 → 45，
+   * 而时间吞噬者的头槌 26 → 32）。没写 asc 的招式仍走
+   * `engine/ascension.ts` 里「按敌人类型统一」的近似加成。
+   *   · normal = A2/A3/A4 档（按敌人类型分别生效）
+   *   · hard   = A17/A18/A19 档（覆盖 normal）
+   * 数值来源：slaythespire.wiki.gg 对应敌人页的 `{{Asc|N}}` 标注。
+   */
+  asc?: {
+    normal?: { damage?: number; block?: number; strength?: number; count?: number };
+    hard?: { damage?: number; block?: number; strength?: number; count?: number };
+  };
 }
 
 export interface EnemyDef {

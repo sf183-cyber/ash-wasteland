@@ -337,6 +337,8 @@ export const ACT2_ENEMIES: EnemyDef[] = [
         id: 'encourage',
         name: '鼓舞',
         intent: { type: 'defend_buff', block: 6, description: '其他敌人获得 6 点格挡，全体获得 3 点力量。' },
+        // wiki: 全体 +3 力量、其他敌人 +6 格挡；A3+ 力量 4，A18+ 力量 5 且格挡 10
+        asc: { normal: { strength: 4 }, hard: { strength: 5, block: 10 } },
         custom: 'gremlin_leader_encourage',
       },
       {
@@ -613,6 +615,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
         id: 'harden',
         name: '硬化',
         intent: { type: 'defend', block: 12, description: '获得 12 点格挡。' },
+        // wiki: 12 格挡；A17+ 额外获得 2 力量
+        asc: { hard: { strength: 2 } },
       },
       {
         id: 'nip',
@@ -914,10 +918,14 @@ export const ACT3_ENEMIES: EnemyDef[] = [
         id: 'tri_attack',
         name: '三重攻击',
         intent: { type: 'attack', damage: 6, hits: 3, multiplier: 3, description: '造成 6×3 伤害。' },
+        // wiki: 6×3，A3+ 为 7×3
+        asc: { normal: { damage: 7 } },
       },
       {
         id: 'tri_burn',
         name: '三重燃烧',
+        // wiki: 洗入 3 张「燃烧」，A18+ 为 5 张
+        asc: { hard: { count: 5 } },
         intent: { type: 'debuff', description: '将 3 张「燃烧」洗入弃牌堆。' },
         custom: 'nemesis_tri_burn',
       },
@@ -925,6 +933,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
         id: 'scythe',
         name: '镰刀',
         intent: { type: 'attack', damage: 45, description: '造成 45 点伤害。' },
+        // wiki: 45 —— **升档不变**。显式写出来，否则会吃到「精英 +2」的类型近似加成
+        asc: { normal: { damage: 45 } },
       },
     ],
   },
@@ -1060,11 +1070,15 @@ export const ACT3_ENEMIES: EnemyDef[] = [
         id: 'reverberate',
         name: '回响',
         intent: { type: 'attack', damage: 7, hits: 3, multiplier: 3, description: '造成 7×3 伤害。' },
+        // wiki: 7×3，A4+ 为 8×3
+        asc: { normal: { damage: 8 } },
       },
       {
         id: 'head_slam',
         name: '头槌',
         intent: { type: 'attack', damage: 26, description: '造成 26 点伤害。' },
+        // wiki: 26，A4+ 为 32（增幅远大于「按类型 +1」的近似）
+        asc: { normal: { damage: 32 } },
       },
       {
         id: 'ripple',
@@ -1192,6 +1206,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
         // 写了就会重复加一次
         intent: { type: 'defend', description: '随机一名敌人获得 7 点格挡。' },
         custom: 'shield_gremlin_protect',
+        // wiki: 7 格挡，A2+ 为 8，A17+ 为 11
+        asc: { normal: { block: 8 }, hard: { block: 11 } },
       },
       {
         id: 'shield_bash',

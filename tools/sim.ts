@@ -3766,6 +3766,140 @@ function checkBossMechanics() {
   }
 }
 
+// ============================================================
+// 逐招飞升数值（EnemyMove.asc）—— 原版 A2/A3/A4 与 A17/A18/A19 是逐招定义的，
+// 同一个 A2 下有的招 +1、有的 +2、有的完全不变。这里断言「逐招覆盖真的生效」，
+// 并给出「已逐招精确 / 仍按类型近似」的账本（口径同 ART_DEBT：债务要显式可见）。
+// 数值来自 slaythespire.wiki.gg 对应敌人页的 {{Asc|N}} 标注。
+// ============================================================
+function checkAscensionPrecise() {
+  const area = '逐招飞升';
+
+  /** 在指定飞升等级下强制某敌人使用某招，返回对玩家造成的伤害与参战单位 */
+  const runAt = (
+    asc: number,
+    defId: string,
+    moveId: string,
+    extra: string[] = [],
+    prep?: (c: CombatState) => CombatState,
+  ) => {
+    const rng = new RNG(20260918);
+    const p = makePlayer('ironclad');
+    const enemies = [
+      createEnemy(getEnemy(defId)!, asc, rng),
+      ...extra.map(id => createEnemy(getEnemy(id)!, asc, rng)),
+    ];
+    let c = initCombat(p, enemies, rng, asc);
+    // 攻击类断言要排除玩家开局格挡的干扰
+    c = { ...c, playerBlock: 0, playerHp: c.playerMaxHp };
+    if (prep) c = prep(c);
+    c = { ...c, enemies: c.enemies.map(e => setIntentFromNextMove({ ...e, nextMoveId: moveId })) };
+    const hpBefore = c.playerHp;
+    const out = executeOneEnemyAction(c, c.enemies[0].uid, rng);
+    return { out, dealt: hpBefore - out.playerHp, self: out.enemies.find(e => e.def.id === defId) };
+  };
+
+  // ---- 1. 时间吞噬者·头槌：26 → A4 32（逐招覆盖，而不是「Boss 类型 +1」的 27）----
+  {
+    const a0 = runAt(0, 'time_eater', 'head_slam');
+    const a4 = runAt(4, 'time_eater', 'head_slam');
+    checks++;
+    let ok = true;
+    if (a0.dealt !== 26) { fail(area, `时间吞噬者·头槌 A0 应打 26，实测 ${a0.dealt}`); ok = false; }
+    if (a4.dealt !== 32) {
+      fail(area, `时间吞噬者·头槌 A4 应打 32（wiki 逐招值），实测 ${a4.dealt}`
+        + `（若为 27 说明还在吃「按类型 +1」的近似）`);
+      ok = false;
+    }
+    if (ok) console.log(`  [${area}] 时间吞噬者·头槌 26（A0）→ 32（A4，逐招值，非类型近似的 27）`);
+  }
+
+  // ---- 2. 复仇女神·镰刀：45 → A3 仍 45（**升档不变**，类型近似会给 47）----
+  //      三重攻击：6×3 → A3 7×3
+  {
+    const scy0 = runAt(0, 'nemesis', 'scythe');
+    const scy3 = runAt(3, 'nemesis', 'scythe');
+    const tri0 = runAt(0, 'nemesis', 'tri_attack');
+    const tri3 = runAt(3, 'nemesis', 'tri_attack');
+    checks++;
+    let ok = true;
+    if (scy3.dealt !== 45) {
+      fail(area, `复仇女神·镰刀 A3 应为 45（wiki 升档不变），实测 ${scy3.dealt}`
+        + `（若为 47 说明还在吃「精英 +2」的近似）`);
+      ok = false;
+    }
+    if (scy0.dealt !== 45) { fail(area, `复仇女神·镰刀 A0 应为 45，实测 ${scy0.dealt}`); ok = false; }
+    if (tri0.dealt !== 18) { fail(area, `复仇女神·三重攻击 A0 应为 6×3=18，实测 ${tri0.dealt}`); ok = false; }
+    if (tri3.dealt !== 21) { fail(area, `复仇女神·三重攻击 A3 应为 7×3=21，实测 ${tri3.dealt}`); ok = false; }
+    if (ok) console.log(`  [${area}] 复仇女神：镰刀 45→45（升档不变）、三重攻击 18→21（A3）`);
+  }
+
+  // ---- 3. 小鬼头目·鼓舞：A3 力量 4；A18 力量 5 且同伴格挡 10 ----
+  {
+    const a3 = runAt(3, 'gremlin_leader', 'encourage', ['fat_gremlin']);
+    const a18 = runAt(18, 'gremlin_leader', 'encourage', ['fat_gremlin']);
+    const ally3 = a3.out.enemies.find(e => e.def.id === 'fat_gremlin');
+    const ally18 = a18.out.enemies.find(e => e.def.id === 'fat_gremlin');
+    checks++;
+    let ok = true;
+    if (getBuff(a3.self?.buffs ?? [], 'strength') !== 4) {
+      fail(area, `鼓舞 A3 全体力量应为 4（含头目自己），实测 ${getBuff(a3.self?.buffs ?? [], 'strength')}`); ok = false;
+    }
+    if ((ally3?.block ?? 0) !== 6) { fail(area, `鼓舞 A3 同伴格挡应为 6，实测 ${ally3?.block}`); ok = false; }
+    if (getBuff(a18.self?.buffs ?? [], 'strength') !== 5) {
+      fail(area, `鼓舞 A18 力量应为 5，实测 ${getBuff(a18.self?.buffs ?? [], 'strength')}`); ok = false;
+    }
+    if ((ally18?.block ?? 0) !== 10) { fail(area, `鼓舞 A18 同伴格挡应为 10，实测 ${ally18?.block}`); ok = false; }
+    if (ok) console.log(`  [${area}] 小鬼头目·鼓舞：A3 力量4/格挡6；A18 力量5/格挡10（含头目自己获得力量）`);
+  }
+
+  // ---- 4. 暗灵·硬化：A17+ 额外 +2 力量（A0 无）----
+  {
+    const a0 = runAt(0, 'darkling', 'harden');
+    const a17 = runAt(17, 'darkling', 'harden');
+    checks++;
+    let ok = true;
+    if (getBuff(a0.self?.buffs ?? [], 'strength') !== 0) {
+      fail(area, `暗灵·硬化 A0 不该给力量，实测 ${getBuff(a0.self?.buffs ?? [], 'strength')}`); ok = false;
+    }
+    if (getBuff(a17.self?.buffs ?? [], 'strength') !== 2) {
+      fail(area, `暗灵·硬化 A17 应额外 +2 力量，实测 ${getBuff(a17.self?.buffs ?? [], 'strength')}`); ok = false;
+    }
+    if ((a17.self?.block ?? 0) !== 12) {
+      fail(area, `暗灵·硬化 A17 格挡仍应为 12，实测 ${a17.self?.block}`); ok = false;
+    }
+    if (ok) console.log(`  [${area}] 暗灵·硬化：格挡 12，A17+ 额外 +2 力量`);
+  }
+
+  // ---- 5. 盾牌小鬼·保护：7 → A2 8 → A17 11（数值从内联公式搬进数据）----
+  {
+    const pick = (asc: number) => {
+      const r = runAt(asc, 'shield_gremlin', 'protect', ['fat_gremlin']);
+      return r.out.enemies.find(e => e.def.id === 'fat_gremlin')?.block ?? -1;
+    };
+    const [b0, b2, b17] = [pick(0), pick(2), pick(17)];
+    checks++;
+    if (b0 !== 7 || b2 !== 8 || b17 !== 11) {
+      fail(area, `盾牌小鬼·保护 格挡应为 7 / A2 8 / A17 11，实测 ${b0} / ${b2} / ${b17}`);
+    } else {
+      console.log(`  [${area}] 盾牌小鬼·保护：格挡 7 → A2 8 → A17 11（走数据，不再内联写死）`);
+    }
+  }
+
+  // ---- 6. 账本：已逐招精确 vs 仍按类型近似 ----
+  {
+    const precise = ENEMIES.filter(d => (d.moves ?? []).some(m => m.asc));
+    const ghost = precise.filter(d => !ENEMIES.some(x => x.id === d.id));
+    checks++;
+    if (ghost.length > 0) fail(area, `asc 挂在未知敌人上：${ghost.map(d => d.id).join('、')}`);
+    else {
+      console.log(`  [${area}] 已逐招精确 ${precise.length} 个敌人：`
+        + `${precise.map(d => `${d.name}(${(d.moves ?? []).filter(m => m.asc).length}招)`).join('、')}`
+        + `；其余 ${ENEMIES.length - precise.length} 个仍按敌人类型近似`);
+    }
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -3779,6 +3913,7 @@ export default async function main() {
   checkEncounters();
   checkNewMonsters();
   checkBossMechanics();
+  checkAscensionPrecise();
   checkSprites();
   checkConditionalCards();
   checkMap();

@@ -10,6 +10,7 @@ import { getStanceDamageMultiplier } from './stances';
 import { getCard } from '../../data/cards';
 import { getEnemy } from '../../data/enemies';
 import { getAscensionMods, enemyKindOf } from '../ascension';
+import type { EnemyKind } from '../ascension';
 
 // ============================================================
 // 敌人系统
@@ -39,6 +40,24 @@ export const GREMLIN_KINDS = ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 's
 export const GREMLIN_MAX_ON_FIELD = 3;
 /** 生命链接（暗灵）：死亡后需要几个己方回合复活（wiki: revives in 2 turns） */
 export const LIFE_LINK_REVIVE_TURNS = 2;
+
+/**
+ * 取某招式在**当前飞升档**下的逐招覆盖值（原版逐招定义，见 `EnemyMove.asc`）。
+ *   · A17/A18/A19（harderMoves）生效时优先取 hard，没有则退回 normal
+ *   · A2/A3/A4 生效时才取 normal —— 未开飞升时这些数值本来就不该生效
+ * 返回 null = 该招式没有逐招数据，调用方回退到 `engine/ascension.ts` 的按类型近似加成。
+ */
+export function moveAscOverride(
+  move: EnemyMove | undefined,
+  kind: EnemyKind,
+  ascension: number,
+): { damage?: number; block?: number; strength?: number; count?: number } | null {
+  if (!move?.asc) return null;
+  const mods = getAscensionMods(ascension);
+  if (mods.harderMoves[kind]) return move.asc.hard ?? move.asc.normal ?? null;
+  if (mods.damageBonus[kind] > 0) return move.asc.normal ?? null;
+  return null;
+}
 
 /**
  * 推进「生命链接」的复活计时（每结束一个敌人回合调用一次）。
@@ -984,17 +1003,23 @@ function applyEnemyMoveCustom(
       break;
     }
 
-    case 'gremlin_leader_encourage':
-      newState = buffAllies(newState, e.uid, { strength: 3, block: 6 }, log);
+    case 'gremlin_leader_encourage': {
+      // 原版 wiki：**全体**获得 (3; A3|4; A18|5) 力量，**其他**敌人获得 (6; A18|10) 格挡。
+      // 逐招数值走 EnemyMove.asc；没有数据时才用基础值。
+      const ov = moveAscOverride(e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension);
+      newState = buffAllies(newState, e.uid, { strength: ov?.strength ?? 3, includeSelf: true }, log);
+      newState = buffAllies(newState, e.uid, { block: ov?.block ?? 6 }, log);
       break;
+    }
 
     case 'shield_gremlin_protect': {
       const alive = newState.enemies.filter(x => !x.isDead);
       const others = alive.filter(x => x.uid !== e.uid);
       const target = others.length > 0 ? rng.pick(others) : e;
-      // 原版：7 格挡（A2+ 8，A17+ 11）
-      const asc = newState.ascension ?? 0;
-      const block = 7 + (asc >= 2 ? 1 : 0) + (asc >= 17 ? 3 : 0);
+      // 原版：7 格挡（A2+ 8，A17+ 11）—— 数值改走逐招数据（EnemyMove.asc），
+      // 不再在这里内联写死升档公式
+      const ov = moveAscOverride(e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension);
+      const block = ov?.block ?? 7;
       if (target.uid === e.uid) {
         e = { ...e, block: e.block + block };
       } else {
@@ -1132,9 +1157,12 @@ function applyEnemyMoveCustom(
       break;
     }
 
-    case 'nemesis_tri_burn':
-      newState = addStatusCardsToPlayer(newState, 'burn', 3, log);
+    case 'nemesis_tri_burn': {
+      // 原版：洗入 3 张「燃烧」（A18+ 为 5 张）
+      const ov = moveAscOverride(e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension);
+      newState = addStatusCardsToPlayer(newState, 'burn', ov?.count ?? 3, log);
       break;
+    }
 
     case 'reptomancer_spawn_dagger':
       newState = summonEnemies(newState, 'dagger', 1, 4, rng, log, 'reptomancer');
@@ -1321,9 +1349,14 @@ export function executeEnemyTurn(
   // 攻击（注意：连击意图是 'debuff_attack' / 'attack_defend' 这类组合类型，
   // 原先用 startsWith('attack') 判断，导致「造成 X 伤害并附加 debuff」的招式完全不掉血）
   if (intent.type.includes('attack') && intent.damage) {
-    // A2/A3/A4：对应类型的敌人伤害提升（数据可用 EnemyDef.ascDamageBonus 覆盖）
-    const ascDmgBonus = e.def.ascDamageBonus
-      ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)];
+    // 飞升伤害：**逐招覆盖优先**（move.asc），没有逐招数据时才回退到
+    // 「按敌人类型统一 +1/+2」的近似加成（见 engine/ascension.ts 的说明）。
+    const usedMove = e.def.moves.find(m => m.id === e.nextMoveId);
+    const ascOv = moveAscOverride(usedMove, enemyKindOf(e.def), newState.ascension);
+    const ascDmgBonus = ascOv?.damage !== undefined
+      ? ascOv.damage - intent.damage
+      : (e.def.ascDamageBonus
+        ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)]);
     const hits = intent.hits || 1;
     const stanceMult = getStanceDamageMultiplier(newState.stance, 'enemy');
     totalDealt = 0;
@@ -1359,8 +1392,16 @@ export function executeEnemyTurn(
 
   // 防御（任何意图只要带 block 数值都生效，如「沉睡」的 8 点金属化格挡）
   if (intent.block) {
-    e.block += intent.block;
-    log.push({ text: `${e.def.name} 获得 ${intent.block} 格挡`, type: 'block' });
+    // 飞升格挡：逐招覆盖优先（例：小鬼头目「鼓舞」给同伴的 6 格挡在 A18+ 变 10）
+    const blkOv = moveAscOverride(e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension);
+    const blockAmt = blkOv?.block ?? intent.block;
+    e.block += blockAmt;
+    log.push({ text: `${e.def.name} 获得 ${blockAmt} 格挡`, type: 'block' });
+    // 少数防御型招式在飞升下还会额外给力量（暗灵「硬化」A17+ +2 力量）
+    if (blkOv?.strength) {
+      e = { ...e, buffs: applyBuff(e.buffs, 'strength', blkOv.strength) };
+      log.push({ text: `${e.def.name}：+${blkOv.strength} 力量`, type: 'buff' });
+    }
   }
 
   // Buff

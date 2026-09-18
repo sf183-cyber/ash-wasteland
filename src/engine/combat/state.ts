@@ -7,7 +7,10 @@ import type {
   CharacterId, CardInstance,
 } from '../../types';
 import { RNG } from '../../rng';
-import { pickNextMove, setIntentFromNextMove, executeEnemyTurn, sweepDeadEnemies } from './enemies';
+import {
+  pickNextMove, setIntentFromNextMove, executeEnemyTurn, sweepDeadEnemies,
+  tickLifeLinkRevives, GREMLIN_KINDS, NEMESIS_INTANGIBLE_START,
+} from './enemies';
 import { drawCards, nextCardUid, playCard, flushRelicDraws } from './cards';
 import {
   applyBuff, hasBuff, getBuff, setBuff, removeBuff, decrementBuff,
@@ -237,8 +240,29 @@ export function finishEnemyTurn(state: CombatState, rng: RNG): CombatState {
     const decayed = decayEnemyBuffs(e);
     // 把「场上还有几个同伴」带给 customAi（盾牌小鬼单挑时要改用盾击）
     const allyCount = newState.enemies.filter(x => !x.isDead && x.uid !== e.uid).length;
-    return pickNextMove({ ...decayed, aiState: { ...decayed.aiState, allyCount } }, rng, newState.ascension);
+    // 小鬼头目的 AI 要按「场上还有几只小鬼」分档（wiki 给了三套概率）
+    const gremlinCount = newState.enemies.filter(x =>
+      !x.isDead && GREMLIN_KINDS.includes(x.def.id)).length;
+    return pickNextMove(
+      { ...decayed, aiState: { ...decayed.aiState, allyCount, gremlinCount } },
+      rng,
+      newState.ascension,
+    );
   });
+
+  // 9.5 复仇女神：每两个它的回合获得 1 层「无形」（wiki: Intangible every other turn,
+  //     从第 2 个回合起生效 → 在「它第 1/3/5…个回合结束时」叠加 1 层）。
+  //     必须放在 decayEnemyBuffs **之后** —— 否则刚加上的那层会被同一次衰减立刻扣掉。
+  newState.enemies = newState.enemies.map(e => {
+    if (e.isDead || e.def.customAi !== 'nemesis') return e;
+    const turnsTaken = e.moveHistory.length;
+    return turnsTaken % 2 === NEMESIS_INTANGIBLE_START
+      ? { ...e, buffs: applyBuff(e.buffs, 'intangible', 1) }
+      : e;
+  });
+
+  // 9.7 生命链接（暗灵）复活计时：必须在设意图之前跑，复活的那只才会有正常意图
+  newState = tickLifeLinkRevives(newState);
 
   // 10. 设置敌人意图
   newState.enemies = newState.enemies.map(e => setIntentFromNextMove(e));

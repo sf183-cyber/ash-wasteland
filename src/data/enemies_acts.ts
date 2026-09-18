@@ -325,6 +325,13 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     isElite: true,
     aiType: 'custom',
     customAi: 'gremlin_leader',
+    // wiki: 「As an Elite encounter alongside: 2 random Gremlins」
+    // minion=true → 打上「爪牙」标记：头目一死，小鬼们退出战斗（Minion）
+    party: {
+      from: ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'],
+      count: 2,
+      minion: true,
+    },
     moves: [
       {
         id: 'encourage',
@@ -382,6 +389,9 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     color: '#7a5a4a',
     isElite: true,
     aiType: 'random',
+    // wiki: 第二幕的「Slavers」精英 = 工头 + 2 个奴隶主（蓝/红各一，这里每只独立随机）。
+    // 奴隶主**不是**爪牙（Minion 只覆盖小鬼帮/青铜球/火炬头/匕首），主人死了它们不跑。
+    party: { from: ['blue_slaver', 'red_slaver'], count: 2 },
     moves: [
       {
         id: 'scouring_whip',
@@ -594,6 +604,9 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     maxHp: [48, 56],
     hpRange: [50, 59],
     color: '#4a4a6a',
+    // 生命链接（wiki Life Link）：同类还有存活时，死亡后 2 个己方回合以 50% 生命复活。
+    // 三只同时死则没人可依 → 真死（Fatal 只看最后一只）。
+    startBuffs: { lifeLink: 1 },
     aiType: 'random',
     moves: [
       {
@@ -989,7 +1002,9 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     aiType: 'custom',
     customAi: 'awakened_one',
     firstMove: 'slash',
-    startBuffs: { regen: 10 },
+    // 好奇（wiki Curiosity）：玩家每打出一张能力牌，觉醒者获得 1 点力量。
+    // ⚠️ A19+ 原版为 2，本项目的飞升升档统一走 engine/ascension.ts 的类型近似，这里先给 1。
+    startBuffs: { regen: 10, curiosity: 1 },
     moves: [
       {
         id: 'slash',
@@ -1037,6 +1052,9 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     isBoss: true,
     aiType: 'custom',
     customAi: 'time_eater',
+    // 时空扭曲（wiki Time Warp）：开局带上计数器；玩家每打出 12 张牌，
+    // 强制结束其回合并给持有者 +2 力量。
+    startBuffs: { timeWarp: 0 },
     moves: [
       {
         id: 'reverberate',

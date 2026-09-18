@@ -19,7 +19,7 @@ import {
 import { channelOrb, evokeRightmostOrb, increaseMaxOrbs } from './orbs';
 import { enterStance, getStanceDamageMultiplier, addMantra } from './stances';
 import { getCard, getCardsForCharacter, getColorlessRewardPool, ALL_CARDS } from '../../data/cards';
-import { sweepDeadEnemies, reflectEnemyThorns, resolveReactiveEnemies } from './enemies';
+import { sweepDeadEnemies, reflectEnemyThorns, resolveReactiveEnemies, TIME_WARP_TRIGGER, TIME_WARP_STRENGTH } from './enemies';
 import {
   dispatchOnPlayCardRelics, dispatchOnKillRelics, dispatchOnDiscardRelics,
   hasRelic, getRelicCounter, setRelicCounter,
@@ -763,6 +763,51 @@ export function playCard(
       newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? r.enemy : e));
     }
     log.push({ text: `千刀万剐：全体敌人受 ${cuts} 点伤害`, type: 'damage' });
+  }
+
+  // ============================================================
+  // 时空扭曲（时间吞噬者）：每打出 12 张牌 → 你的回合立即结束 + 它获得 2 力量
+  // 计数**整场累计**（不随回合重置），触发后归零重新计数。
+  // 引擎层跑不了「敌人回合」，所以置 endTurnRequested 交给 store 处理
+  // （与 pendingDeckAdds / autoPotionUsed 同一套交接模式）。
+  // ============================================================
+  {
+    const twIdx = newState.enemies.findIndex(e => !e.isDead && e.def.customAi === 'time_eater');
+    if (twIdx >= 0) {
+      const tw = newState.enemies[twIdx];
+      const played = getBuff(tw.buffs, 'time_warp') + 1;
+      const enemies = [...newState.enemies];
+      if (played >= TIME_WARP_TRIGGER) {
+        enemies[twIdx] = {
+          ...tw,
+          // 归零重新计数（用 setBuff 才能保留 0 层条目）
+          buffs: applyBuff(setBuff(tw.buffs, 'time_warp', 0), 'strength', TIME_WARP_STRENGTH),
+        };
+        newState = { ...newState, enemies, endTurnRequested: true };
+        log.push({
+          text: `时空扭曲：第 ${TIME_WARP_TRIGGER} 张牌打出，你的回合立即结束（时间吞噬者 +${TIME_WARP_STRENGTH} 力量）`,
+          type: 'crit',
+        });
+      } else {
+        enemies[twIdx] = { ...tw, buffs: setBuff(tw.buffs, 'time_warp', played) };
+        newState = { ...newState, enemies };
+      }
+    }
+  }
+
+  // 好奇（觉醒者）：玩家每打出一张能力牌，它获得 X 力量（wiki Curiosity）
+  if (card.type === 'power') {
+    let gained = 0;
+    const enemies = newState.enemies.map(e => {
+      const cur = e.isDead ? 0 : getBuff(e.buffs, 'curiosity');
+      if (cur <= 0) return e;
+      gained += cur;
+      return { ...e, buffs: applyBuff(e.buffs, 'strength', cur) };
+    });
+    if (gained > 0) {
+      newState = { ...newState, enemies };
+      log.push({ text: `好奇：觉醒者因你打出能力牌获得 ${gained} 力量`, type: 'buff' });
+    }
   }
 
   // 移除死亡敌人

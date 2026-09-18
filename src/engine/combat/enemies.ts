@@ -1,7 +1,7 @@
 import type { CombatState, EnemyDef, EnemyInstance, EnemyMove, CardInstance, BuffStack } from '../../types';
 import { RNG } from '../../rng';
 import {
-  applyBuff, getBuff, setBuff, tryArtifact,
+  applyBuff, getBuff, setBuff, hasBuff, tryArtifact,
 } from './buffs';
 import {
   calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy,
@@ -21,6 +21,59 @@ import { getAscensionMods, enemyKindOf } from '../ascension';
 let enemyUidCounter = 0;
 function enemyUid(): string {
   return `e_${enemyUidCounter++}`;
+}
+
+// ============================================================
+// 时空扭曲（时间吞噬者）—— wiki Time Warp:
+//   "Whenever you play some amount of cards, ends your turn and gains 2 Strength.
+//    Playing 12 cards triggers this."
+// 计数**整场累计**（不随回合重置），触发后归零重新计数。
+// ============================================================
+export const TIME_WARP_TRIGGER = 12;
+export const TIME_WARP_STRENGTH = 2;
+/** 复仇女神「隔回合无形」：第几个己方回合结束时获得 1 层（wiki: every other turn，从第 2 回合起生效） */
+export const NEMESIS_INTANGIBLE_START = 1;
+/** 小鬼帮的成员 id —— 头目的「集结」与 AI 概率都按**场上小鬼数量**分档 */
+export const GREMLIN_KINDS = ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'];
+/** 集结！同时最多存在的小鬼数（wiki: No more than 3 small Gremlins can be present at once） */
+export const GREMLIN_MAX_ON_FIELD = 3;
+/** 生命链接（暗灵）：死亡后需要几个己方回合复活（wiki: revives in 2 turns） */
+export const LIFE_LINK_REVIVE_TURNS = 2;
+
+/**
+ * 推进「生命链接」的复活计时（每结束一个敌人回合调用一次）。
+ * 时序对齐 wiki：死亡当回合显示「复生中…」（什么都不做），下一个己方回合才真正复活。
+ */
+export function tickLifeLinkRevives(state: CombatState): CombatState {
+  if (!state.enemies.some(e => (e.reviveIn ?? 0) > 0)) return state;
+  const restoredNames: string[] = [];
+  const pendingNames: string[] = [];
+  const enemies = state.enemies.map(e => {
+    const left = e.reviveIn ?? 0;
+    if (left <= 0) return e;
+    if (left > 1) {
+      pendingNames.push(e.def.name);
+      return { ...e, reviveIn: left - 1 };
+    }
+    restoredNames.push(e.def.name);
+    return {
+      ...e,
+      isDead: false,
+      currentHp: Math.max(1, Math.floor(e.maxHp / 2)),   // wiki: Revives with 50% HP
+      reviveIn: undefined,
+      block: 0,
+      // 复活后要有招式可打，否则 setIntentFromNextMove 会留下空意图
+      nextMoveId: e.def.firstMove ?? e.def.moves[0]?.id,
+    };
+  });
+  const log: EnemyMoveLog[] = [];
+  for (const n of pendingNames) log.push({ text: `${n} 正在复生…`, type: 'system' });
+  for (const n of restoredNames) log.push({ text: `${n} 复活了！回复至 50% 生命`, type: 'crit' });
+  return {
+    ...state,
+    enemies,
+    combatLog: log.length > 0 ? [...state.combatLog, ...log].slice(-50) : state.combatLog,
+  };
 }
 
 export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): EnemyInstance {
@@ -46,6 +99,10 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
     if (sb.barricade) buffs = applyBuff(buffs, 'barricade', sb.barricade);
     if (sb.malleable) buffs = applyBuff(buffs, 'malleable', sb.malleable);
     if (sb.reactive) buffs = applyBuff(buffs, 'reactive', sb.reactive);
+    // 时空扭曲：计数型，**必须用 setBuff**（applyBuff 会丢掉 amount 0，计数器就建不出来）
+    if (sb.timeWarp !== undefined) buffs = setBuff(buffs, 'time_warp', sb.timeWarp);
+    if (sb.lifeLink) buffs = applyBuff(buffs, 'life_link', sb.lifeLink);
+    if (sb.curiosity) buffs = applyBuff(buffs, 'curiosity', sb.curiosity);
   }
 
   // 消退（瞬逝）：A17+ 多活 1 回合（wiki: Fading 5 / A17+ 6）
@@ -238,10 +295,30 @@ function pickCustomAiMove(enemy: EnemyInstance, rng: RNG, ascension: number = 0)
       return rng.next() < 0.5 ? 'lunge' : 'smoke_bomb';
     }
 
-    // 小鬼头目：集结（召唤）尚未实现，故不选它，避免白费回合
+    // 小鬼头目：按**场上小鬼数量**分档（wiki Pattern 节）
+    //   0 只：集结 75% / 刺击 25%
+    //   1 只：上招是「鼓舞」→ 集结 50% / 刺击 50%；否则 → 集结 62.5% / 鼓舞 37.5%
+    //   ≥2 只：鼓舞 66% / 刺击 34%
+    // 且「任何意图都不能连续两次」，因此最后要按上一招过滤。
     case 'gremlin_leader': {
-      const pool = ['encourage', 'stab', 'stab'].filter(m => m !== last);
-      return rng.pick(pool);
+      const n = typeof enemy.aiState?.gremlinCount === 'number' ? enemy.aiState.gremlinCount : 2;
+      let table: [string, number][];
+      if (n === 0) table = [['rally', 75], ['stab', 25]];
+      else if (n === 1) {
+        table = last === 'encourage'
+          ? [['rally', 50], ['stab', 50]]
+          : [['rally', 62.5], ['encourage', 37.5]];
+      } else table = [['encourage', 66], ['stab', 34]];
+
+      let pool = table.filter(([m]) => m !== last);
+      if (pool.length === 0) pool = [['rally', 1]];
+      const total = pool.reduce((s, [, w]) => s + w, 0);
+      let roll = rng.next() * total;
+      for (const [m, w] of pool) {
+        roll -= w;
+        if (roll <= 0) return m;
+      }
+      return pool[pool.length - 1][0];
     }
 
     case 'book_of_stabbing': {
@@ -514,9 +591,51 @@ export function sweepDeadEnemies(state: CombatState, log?: { text: string; type?
     }
   }
 
+  // 生命链接（暗灵）：同类还有存活时，死亡的暗灵**不离场**，记下「2 个己方回合后复活」。
+  // 判定用的是「本次清扫前」的存活情况：三只同时死 → 没人可依 → 真死（wiki: Fatal 只看最后一只）。
+  const lifeLinkAllyAlive = newState.enemies.some(
+    x => !x.isDead && x.currentHp > 0 && hasBuff(x.buffs, 'life_link'));
+  if (lifeLinkAllyAlive) {
+    newState.enemies = newState.enemies.map(e => {
+      if (e.currentHp <= 0 && !e.isDead && e.reviveIn == null && hasBuff(e.buffs, 'life_link')) {
+        log?.push({ text: `${e.def.name} 倒下，但生命链接拖住了它（2 个回合后复活）`, type: 'crit' });
+        return {
+          ...e,
+          isDead: true,
+          reviveIn: LIFE_LINK_REVIVE_TURNS,
+          block: 0,
+          buffs: [] as BuffStack[],
+          // 期间不能选目标（isDead 保证），但要让玩家看到它在「复生中」
+          intent: { type: 'unknown' as const, description: '复生中…' },
+        };
+      }
+      return e;
+    });
+  }
+
+  // 爪牙（Minion）：主人已不在场 → 放弃战斗（wiki: Minions abandon combat without their leader）
+  // 必须在「标记 isDead」之前跑：此刻刚死的主人 currentHp 已 ≤ 0，但 isDead 还是 false
+  {
+    const fleeing: string[] = [];
+    newState.enemies = newState.enemies.map(e => {
+      if (e.isDead || e.isEscaped || !hasBuff(e.buffs, 'minion')) return e;
+      const leaderId = e.aiState?.leaderId;
+      if (typeof leaderId !== 'string') return e;
+      const leaderAlive = newState.enemies.some(x =>
+        !x.isDead && x.currentHp > 0 && x.def.id === leaderId);
+      if (leaderAlive) return e;
+      fleeing.push(e.def.name);
+      return { ...e, isEscaped: true };
+    });
+    for (const n of fleeing) {
+      log?.push({ text: `${n} 失去了主人，退出了战斗`, type: 'crit' });
+    }
+  }
+
   newState.enemies = newState.enemies
     .map(e => (e.currentHp <= 0 ? { ...e, isDead: true } : e))
-    .filter(e => !e.isDead && !e.isEscaped);
+    // 带 reviveIn 的死亡单位保留在数组里（isDead 仍为 true：不可选目标、不行动、不影响胜负判定）
+    .filter(e => !e.isEscaped && (!e.isDead || (e.reviveIn ?? 0) > 0));
 
   // 注意：这里只往传入的 log 里推，**不**自行并入 combatLog。
   // 三个调用方（cards.ts::playCard、state.ts::prepareEnemyTurn、potion.ts）都会在末尾
@@ -579,7 +698,9 @@ function summonEnemies(
   count: number,
   maxOnField: number,
   rng: RNG,
-  log: EnemyMoveLog[]
+  log: EnemyMoveLog[],
+  /** 召唤者 id：召唤物会被打上「爪牙」标记，主人不在场时它们会逃跑 */
+  leaderId?: string
 ): CombatState {
   const def = getEnemy(defId);
   if (!def) {
@@ -594,10 +715,24 @@ function summonEnemies(
   }
   const spawned: EnemyInstance[] = [];
   for (let i = 0; i < n; i++) {
-    spawned.push(setIntentFromNextMove(pickNextMove(createEnemy(def, state.ascension, rng), rng, state.ascension)));
+    const base = createEnemy(def, state.ascension, rng);
+    const tagged = leaderId ? markAsMinion(base, leaderId) : base;
+    spawned.push(setIntentFromNextMove(pickNextMove(tagged, rng, state.ascension)));
   }
   log.push({ text: `召唤了 ${n} 个「${def.name}」`, type: 'system' });
   return { ...state, enemies: [...state.enemies, ...spawned] };
+}
+
+/**
+ * 给「爪牙」打标记（wiki Minion: Minions abandon combat without their leader）。
+ * 主人死后由 sweepDeadEnemies 让它们逃跑。
+ */
+export function markAsMinion(enemy: EnemyInstance, leaderId: string): EnemyInstance {
+  return {
+    ...enemy,
+    buffs: applyBuff(enemy.buffs, 'minion', 1),
+    aiState: { ...enemy.aiState, leaderId },
+  };
 }
 
 // 对全体存活敌人（不含自身）施加力量/格挡
@@ -873,18 +1008,16 @@ function applyEnemyMoveCustom(
     }
 
     case 'gremlin_leader_rally': {
-      // 原版：最多同时存在 2 只小鬼，种类随机
-      const kinds = ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'];
-      const onField = newState.enemies.filter(x => !x.isDead && kinds.includes(x.def.id)).length;
-      let slots = Math.max(0, 2 - onField);
+      // wiki: Rally! — Summon 2 random Gremlins；且「场上最多同时 3 只小鬼」
+      const onField = newState.enemies.filter(x => !x.isDead && GREMLIN_KINDS.includes(x.def.id)).length;
+      const slots = Math.min(2, Math.max(0, GREMLIN_MAX_ON_FIELD - onField));
       const spawned: EnemyInstance[] = [];
-      while (slots > 0) {
-        const def = getEnemy(rng.pick(kinds));
+      for (let k = 0; k < slots; k++) {
+        const def = getEnemy(rng.pick(GREMLIN_KINDS));
         if (!def) break;
         spawned.push(setIntentFromNextMove(
-          pickNextMove(createEnemy(def, newState.ascension, rng), rng, newState.ascension),
+          pickNextMove(markAsMinion(createEnemy(def, newState.ascension, rng), 'gremlin_leader'), rng, newState.ascension),
         ));
-        slots -= 1;
       }
       if (spawned.length > 0) {
         newState = { ...newState, enemies: [...newState.enemies, ...spawned] };
@@ -914,7 +1047,7 @@ function applyEnemyMoveCustom(
       break;
 
     case 'automaton_spawn_orbs':
-      newState = summonEnemies(newState, 'bronze_orb', 2, 2, rng, log);
+      newState = summonEnemies(newState, 'bronze_orb', 2, 2, rng, log, 'bronze_automaton');
       break;
 
     case 'bronze_orb_support_beam': {
@@ -950,7 +1083,7 @@ function applyEnemyMoveCustom(
     }
 
     case 'collector_spawn':
-      newState = summonEnemies(newState, 'torch_head', 2, 2, rng, log);
+      newState = summonEnemies(newState, 'torch_head', 2, 2, rng, log, 'the_collector');
       break;
 
     case 'collector_buff':
@@ -1004,7 +1137,7 @@ function applyEnemyMoveCustom(
       break;
 
     case 'reptomancer_spawn_dagger':
-      newState = summonEnemies(newState, 'dagger', 1, 4, rng, log);
+      newState = summonEnemies(newState, 'dagger', 1, 4, rng, log, 'reptomancer');
       break;
 
     case 'dagger_wound':

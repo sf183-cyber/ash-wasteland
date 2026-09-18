@@ -94,6 +94,8 @@ export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, siz
         flex flex-col items-center cursor-pointer transition-all duration-200 relative
         ${isTargetable ? 'hover:scale-105' : ''}
       `}
+      // 倒下的暗灵（生命链接待复活）仍留在敌人列表里，画成灰暗的「残骸」以区别于活着的敌人
+      style={enemy.isDead ? { opacity: 0.45, filter: 'grayscale(0.75)' } : undefined}
     >
       {/* 意图图标 - 顶部，hover 显示效果说明 */}
       <div className="mb-2 relative group">

@@ -24,7 +24,12 @@ import {
 import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
 import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy } from '../src/engine/combat/damage';
 import { tickEnemyBuffsTurnStart, getBuff } from '../src/engine/combat/buffs';
-import { pickNextMove, setIntentFromNextMove, executeEnemyTurn, resolveReactiveEnemies } from '../src/engine/combat/enemies';
+import {
+  pickNextMove, setIntentFromNextMove, executeEnemyTurn, resolveReactiveEnemies,
+  GREMLIN_KINDS, GREMLIN_MAX_ON_FIELD, TIME_WARP_TRIGGER, TIME_WARP_STRENGTH,
+  LIFE_LINK_REVIVE_TURNS, sweepDeadEnemies,
+} from '../src/engine/combat/enemies';
+import { finishEnemyTurn } from '../src/engine/combat/state';
 import { generateEncounter } from '../src/engine/combat/encounter';
 import type { Encounter, EncounterSlot } from '../src/data/encounters';
 import { getAscensionMods, scaleEventPenalty } from '../src/engine/ascension';
@@ -1751,14 +1756,28 @@ function checkDirectedRelicEffects() {
     eq(area, '和平烟斗：移完回到地图', S.getState().phase, 'map');
 
     // 铲子
-    S.getState().startGame('ironclad', 0);
+    // ⚠️ 必须给固定种子：不开局种子时 startGame 用随机种子，挖掘出的遗物每次不同，
+    //    而「需要选牌的遗物」是挂到 pendingRelicPickup 上延后入袋的 —— 于是这条断言
+    //    会偶发失败（实测：连跑 4 次里挂 1 次）。这里同时固定种子并把两种合法结果都认掉。
+    S.getState().startGame('ironclad', 0, 'SHOVEL-DIG');
     S.setState({
       phase: 'rest',
       player: { ...S.getState().player, relics: [...S.getState().player.relics, relicInst('shovel')] },
     });
     const relicBefore = S.getState().player.relics.length;
     S.getState().restDig();
-    eq(area, '铲子：获得一件遗物', S.getState().player.relics.length, relicBefore + 1);
+    const relicAfter = S.getState().player.relics.length;
+    const pickup = S.getState().pendingRelicPickup;
+    checks++;
+    if (relicAfter === relicBefore + 1) {
+      console.log(`  [${area}] 铲子：篝火挖掘获得一件遗物`);
+    } else if (relicAfter === relicBefore && pickup) {
+      // 挖到的是「需要选牌」的遗物 → 入袋被延后，属于正常流程
+      console.log(`  [${area}] 铲子：挖到需要选牌的遗物（等玩家选完才入袋）`);
+    } else {
+      fail(area, `铲子：篝火挖掘没给出遗物（${relicBefore} → ${relicAfter}，`
+        + `pendingPickup=${pickup ? '有' : '无'}，phase=${S.getState().phase}）`);
+    }
   }
 
   // ---- 咖啡滴壶 / 聚变锤：负面效果真的生效（noRest / noSmith 此前无人消费）----
@@ -2373,18 +2392,28 @@ function checkEnemyMoveEffects() {
     checks++;
   }
 
-  // ---- 小鬼头目：集结（召唤小鬼，且场上最多 2 只） ----
+  // ---- 小鬼头目：集结（wiki: Rally! — Summon 2 random Gremlins，
+  //      且「场上最多同时 3 只小鬼」）----
   {
+    const isGremlin = (e: { def: { id: string } }) => GREMLIN_KINDS.includes(e.def.id);
     const rally = runMove('gremlin_leader', 'rally');
-    const gremlins = rally.out.enemies.filter(e =>
-      ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'].includes(e.def.id));
-    if (gremlins.length !== 2) fail(area, `小鬼头目·集结 应召唤 2 只小鬼，实测 ${gremlins.length}`);
-    const again = runMove('gremlin_leader', 'rally', undefined,
-      ['mad_gremlin', 'fat_gremlin']);
-    const gremlins2 = again.out.enemies.filter(e =>
-      ['mad_gremlin', 'sneaky_gremlin', 'fat_gremlin', 'shield_gremlin', 'gremlin_wizard'].includes(e.def.id));
-    if (gremlins2.length > 2) fail(area, `小鬼头目·集结 场上小鬼超过 2 只（${gremlins2.length}）`);
-    checks += 2;
+    const gremlins = rally.out.enemies.filter(isGremlin);
+    if (gremlins.length !== 2) fail(area, `小鬼头目·集结 空场时应召唤 2 只小鬼，实测 ${gremlins.length}`);
+
+    // 场上已有 2 只 → 受「最多 3 只」限制，这次只能再补 1 只
+    const again = runMove('gremlin_leader', 'rally', undefined, ['mad_gremlin', 'fat_gremlin']);
+    const gremlins2 = again.out.enemies.filter(isGremlin);
+    if (gremlins2.length !== GREMLIN_MAX_ON_FIELD) {
+      fail(area, `小鬼头目·集结 场上小鬼应为上限 ${GREMLIN_MAX_ON_FIELD} 只（原有 2 只 + 补 1 只），实测 ${gremlins2.length}`);
+    }
+
+    // 场上已满 → 一只都不该再召唤
+    const full = runMove('gremlin_leader', 'rally', undefined, ['mad_gremlin', 'fat_gremlin', 'shield_gremlin']);
+    const gremlins3 = full.out.enemies.filter(isGremlin);
+    if (gremlins3.length !== GREMLIN_MAX_ON_FIELD) {
+      fail(area, `小鬼头目·集结 场上已满时仍召唤到了 ${gremlins3.length} 只`);
+    }
+    checks += 3;
   }
 
   // ---- 蛇蜥：困惑（手牌费用随机化） ----
@@ -3469,6 +3498,274 @@ function checkSprites() {
 // ============================================================
 // main
 // ============================================================
+// ============================================================
+// Boss / 精英核心机制
+//   时空扭曲（时间吞噬者）· 隔回合无形（复仇女神）· 集结+爪牙（小鬼头目）
+//   · 生命链接（暗灵）· 好奇（觉醒者）
+// 数值全部取自 slaythespire.wiki.gg 原文，见各条注释里的引文。
+// ============================================================
+function checkBossMechanics() {
+  const area = 'Boss/精英机制';
+
+  // ---- 0. 机制参数锚定 wiki 原值 ----
+  // 下面几条断言都用这些常量推期望值；如果常量本身被改错，测试会跟着一起错
+  // （「测试与实现同源」的经典陷阱），所以这里把 wiki 的原值单独钉一遍。
+  {
+    const wiki: [string, number, number][] = [
+      ['时空扭曲触发张数', TIME_WARP_TRIGGER, 12],
+      ['时空扭曲力量收益', TIME_WARP_STRENGTH, 2],
+      ['生命链接复活回合数', LIFE_LINK_REVIVE_TURNS, 2],
+      ['集结时场上小鬼上限', GREMLIN_MAX_ON_FIELD, 3],
+    ];
+    const bad = wiki.filter(([, got, want]) => got !== want);
+    checks++;
+    if (bad.length > 0) {
+      fail(area, `机制参数与 wiki 不符：${bad.map(([n, got, want]) => `${n}=${got}（wiki ${want}）`).join('、')}`);
+    } else {
+      console.log(`  [${area}] 机制参数与 wiki 一致（${wiki.map(([n, v]) => `${n}=${v}`).join('、')}）`);
+    }
+  }
+
+  // ---- 1. 时空扭曲：每打出 12 张牌 → 强制结束你的回合 + 它获得 2 力量 ----
+  {
+    const rng = new RNG(31337);
+    const p = makePlayer('ironclad');
+    let c = initCombat(p, [createEnemy(getEnemy('time_eater')!, 0, rng)], rng, 0);
+
+    const start = c.enemies[0].buffs.find(b => b.id === 'time_warp');
+    checks++;
+    if (!start || start.amount !== 0) {
+      fail(area, `时间吞噬者开局应带「0 层时空扭曲」计数器，实测 ${JSON.stringify(start)}`);
+    } else {
+      console.log(`  [${area}] 时间吞噬者开局带时空扭曲计数器（0 层）`);
+    }
+
+    const freeStrike = () => ({
+      ...getCard('strike_r')!, uid: nextCardUid(), upgraded: false, upgradeCount: 0, costThisTurn: 0,
+    });
+    let counterBefore = -1;
+    let triggeredAt = -1;
+    let strengthGain = 0;
+    let counterAfter = -1;
+    for (let i = 1; i <= TIME_WARP_TRIGGER; i++) {
+      const card = freeStrike();
+      c = { ...c, isPlayerTurn: true, energy: 3, hand: [card] };
+      const before = getBuff(c.enemies[0].buffs, 'strength');
+      const out = playCard(c, card.uid, c.enemies[0].uid, p, p.relics, rng);
+      const counter = out.enemies.length > 0 ? getBuff(out.enemies[0].buffs, 'time_warp') : -1;
+      if (i === TIME_WARP_TRIGGER - 1) counterBefore = counter;
+      c = out;
+      if (out.endTurnRequested) {
+        triggeredAt = i;
+        strengthGain = getBuff(out.enemies[0].buffs, 'strength') - before;
+        counterAfter = counter;
+        break;
+      }
+    }
+
+    checks++;
+    if (triggeredAt !== TIME_WARP_TRIGGER) {
+      fail(area, `时空扭曲应在第 ${TIME_WARP_TRIGGER} 张牌触发，实测 ${triggeredAt < 0 ? '从未触发' : `第 ${triggeredAt} 张`}`);
+    } else {
+      let ok = true;
+      if (counterBefore !== TIME_WARP_TRIGGER - 1) {
+        fail(area, `触发前计数应为 ${TIME_WARP_TRIGGER - 1}，实测 ${counterBefore}`); ok = false;
+      }
+      if (strengthGain !== TIME_WARP_STRENGTH) {
+        fail(area, `触发时应 +${TIME_WARP_STRENGTH} 力量，实测 +${strengthGain}`); ok = false;
+      }
+      if (counterAfter !== 0) { fail(area, `触发后计数应归零，实测 ${counterAfter}`); ok = false; }
+      if (ok) {
+        console.log(`  [${area}] 时空扭曲：第 ${TIME_WARP_TRIGGER} 张牌强制结束回合`
+          + `（计数 ${counterBefore} → 0，力量 +${TIME_WARP_STRENGTH}）`);
+      }
+    }
+  }
+
+  // ---- 2. 复仇女神：隔回合无形（wiki: "Intangible every other turn"，
+  //      细则「every other turn starting from the 2nd」）----
+  // 时序：它在第 1/3/5…个自己的回合**结束时**获得 1 层，因此第 2/4/6…个回合无形。
+  // 无形期间「所有伤害降为 1」。
+  {
+    const rng = new RNG(8642);
+    const p = makePlayer('ironclad');
+    let c = initCombat(p, [createEnemy(getEnemy('nemesis')!, 0, rng)], rng, 0);
+    // 用「三重燃烧」（无伤害）当它的招式，避免玩家在测试里被打死
+    const actTurn = (state: CombatState) => {
+      const s = {
+        ...state,
+        enemies: state.enemies.map(e => setIntentFromNextMove({ ...e, nextMoveId: 'tri_burn' })),
+      };
+      return executeOneEnemyAction(s, s.enemies[0].uid, rng);
+    };
+
+    c = actTurn(c);
+    c = finishEnemyTurn(c, rng);                       // 它第 1 回合结束 → 获得 1 层
+    const atTurn2 = getBuff(c.enemies[0].buffs, 'intangible');
+    // ⚠️ 用「实际掉血」判定，**不要**用 dealDamageToEnemy 返回的 dealt 字段：
+    //    那个字段目前返回的是**原始伤害**（函数末尾 `dealt: rawDamage`），不是实伤，
+    //    因此格挡/无形都不会体现出来（属既有问题，已单独记录）。
+    const hpBeforeProbe = c.enemies[0].currentHp;
+    const dmgAtTurn2 = hpBeforeProbe
+      - dealDamageToEnemy({ ...c.enemies[0] }, 50).enemy.currentHp;
+
+    c = actTurn(c);
+    c = finishEnemyTurn(c, rng);                       // 第 2 回合结束 → 衰减掉
+    const atTurn3 = getBuff(c.enemies[0].buffs, 'intangible');
+
+    c = actTurn(c);
+    c = finishEnemyTurn(c, rng);                       // 第 3 回合结束 → 再获得
+    const atTurn4 = getBuff(c.enemies[0].buffs, 'intangible');
+
+    checks++;
+    let ok = true;
+    if (atTurn2 !== 1) { fail(area, `复仇女神第 2 回合应有 1 层无形，实测 ${atTurn2}`); ok = false; }
+    if (dmgAtTurn2 !== 1) { fail(area, `无形期间 50 点伤害应降为 1，实测 ${dmgAtTurn2}`); ok = false; }
+    if (atTurn3 !== 0) { fail(area, `复仇女神第 3 回合不应有无形，实测 ${atTurn3}`); ok = false; }
+    if (atTurn4 !== 1) { fail(area, `复仇女神第 4 回合应再次有无形，实测 ${atTurn4}`); ok = false; }
+    if (ok) console.log(`  [${area}] 复仇女神隔回合无形：第 2/4 回合 1 层（伤害降为 1），第 3 回合无`);
+  }
+
+  // ---- 3. 小鬼头目：精英战开局带 2 只小鬼（爪牙）；头目一死它们退出战斗 ----
+  // wiki: "As an Elite encounter alongside: 2 random Gremlins"
+  //       Minion: "Minions abandon combat without their leader."
+  {
+    let party: EnemyInstance[] | null = null;
+    for (let seed = 1; seed <= 300 && !party; seed++) {
+      const out = spawnEnemiesWithMeta('elite', 2, new RNG(seed), 0, {});
+      if (out.enemies.some(e => e.def.id === 'gremlin_leader')) party = out.enemies;
+    }
+
+    checks++;
+    if (!party) {
+      fail(area, '300 个种子里都没抽到小鬼头目精英战，无法验证它的随从');
+    } else {
+      const minions = party.filter(e => e.def.id !== 'gremlin_leader');
+      let ok = true;
+      if (minions.length !== 2) {
+        fail(area, `小鬼头目精英战应带 2 只小鬼，实测 ${minions.length}`); ok = false;
+      }
+      for (const m of minions) {
+        if (!GREMLIN_KINDS.includes(m.def.id)) { fail(area, `随从不是小鬼：${m.def.id}`); ok = false; }
+        if (getBuff(m.buffs, 'minion') <= 0) { fail(area, `${m.def.name} 没被打上「爪牙」标记`); ok = false; }
+        if (m.aiState?.leaderId !== 'gremlin_leader') { fail(area, `${m.def.name} 没记录主人 id`); ok = false; }
+      }
+      if (ok) console.log(`  [${area}] 小鬼头目精英战开局带 2 只爪牙小鬼（${minions.map(m => m.def.name).join('、')}）`);
+    }
+
+    checks++;
+    if (party) {
+      const rng = new RNG(999);
+      const combat = initCombat(makePlayer('ironclad'), party, rng, 0);
+      const killed = {
+        ...combat,
+        enemies: combat.enemies.map(e =>
+          e.def.id === 'gremlin_leader' ? { ...e, currentHp: 0 } : e),
+      };
+      const after = sweepDeadEnemies(killed);
+      const left = after.enemies.filter(e => GREMLIN_KINDS.includes(e.def.id));
+      if (left.length !== 0) {
+        fail(area, `小鬼头目倒下后仍有 ${left.length} 只小鬼留在场上（爪牙应当退出战斗）`);
+      } else {
+        console.log(`  [${area}] 小鬼头目倒下 → 爪牙小鬼退出战斗（Minion）`);
+      }
+    }
+  }
+
+  // ---- 4. 暗灵：生命链接（wiki Life Link: "If other Darklings are still alive,
+  //      revives in 2 turns."；复活血量为 50%）----
+  // 三只同时倒下时没人可依 → 真死（原版 Fatal 只看最后一只）。
+  {
+    const def = getEnemy('darkling')!;
+    const rng = new RNG(555);
+    const p = makePlayer('ironclad');
+    let c = initCombat(p, [
+      createEnemy(def, 0, rng), createEnemy(def, 0, rng), createEnemy(def, 0, rng),
+    ], rng, 0);
+    const deadUid = c.enemies[0].uid;
+    const maxHp = c.enemies[0].maxHp;
+    c = sweepDeadEnemies({
+      ...c,
+      enemies: c.enemies.map(e => (e.uid === deadUid ? { ...e, currentHp: 0 } : e)),
+    });
+
+    checks++;
+    let ok = true;
+    const dying = c.enemies.find(e => e.uid === deadUid);
+    if (!dying) { fail(area, '暗灵倒下后直接从场上消失了（生命链接没生效）'); ok = false; }
+    else if (!dying.isDead) { fail(area, '倒下的暗灵没进入 isDead（应不可被选为目标）'); ok = false; }
+    else if ((dying.reviveIn ?? 0) !== LIFE_LINK_REVIVE_TURNS) {
+      fail(area, `复活倒计时应为 ${LIFE_LINK_REVIVE_TURNS} 个己方回合，实测 ${dying.reviveIn}`); ok = false;
+    }
+
+    if (ok) {
+      for (let i = 0; i < LIFE_LINK_REVIVE_TURNS; i++) c = finishEnemyTurn(c, rng);
+      const revived = c.enemies.find(e => e.uid === deadUid);
+      const expectHalf = Math.max(1, Math.floor(maxHp / 2));
+      if (!revived || revived.isDead) { fail(area, '暗灵没有在 2 个回合后复活'); ok = false; }
+      else if (revived.currentHp !== expectHalf) {
+        fail(area, `复活血量应为 50%（${expectHalf}/${maxHp}），实测 ${revived.currentHp}`); ok = false;
+      }
+      if (ok) console.log(`  [${area}] 生命链接：暗灵倒下后 ${LIFE_LINK_REVIVE_TURNS} 个回合以 50% 生命复活`);
+    }
+
+    checks++;
+    const rng2 = new RNG(556);
+    let c2 = initCombat(p, [
+      createEnemy(def, 0, rng2), createEnemy(def, 0, rng2), createEnemy(def, 0, rng2),
+    ], rng2, 0);
+    c2 = sweepDeadEnemies({ ...c2, enemies: c2.enemies.map(e => ({ ...e, currentHp: 0 })) });
+    if (c2.enemies.length !== 0) {
+      fail(area, `三只暗灵同时倒下时不应有人复活，实测还剩 ${c2.enemies.length} 只`);
+    } else if (isCombatOver(c2) !== 'victory') {
+      fail(area, '三只暗灵全灭后应判定胜利');
+    } else {
+      console.log(`  [${area}] 三只暗灵同时倒下 → 无人复活，直接判胜`);
+    }
+  }
+
+  // ---- 5. 好奇（觉醒者）：玩家每打出一张能力牌 → 它获得力量 ----
+  // wiki Curiosity: "Whenever you play a Power card, gains X Strength."
+  {
+    const rng = new RNG(741);
+    const p = makePlayer('ironclad');
+    let c = initCombat(p, [createEnemy(getEnemy('awakened_one')!, 0, rng)], rng, 0);
+    const powerDef = ALL_CARDS.find(cd =>
+      cd.type === 'power' && (!cd.character || cd.character === 'ironclad'))!;
+
+    const powerUid = nextCardUid();
+    c = {
+      ...c, isPlayerTurn: true, energy: 3,
+      hand: [{ ...powerDef, uid: powerUid, upgraded: false, upgradeCount: 0, costThisTurn: 0 }],
+    };
+    const strBefore = getBuff(c.enemies[0].buffs, 'strength');
+    const afterPower = playCard(c, powerUid, null, p, p.relics, rng);
+    const strAfterPower = getBuff(afterPower.enemies[0].buffs, 'strength');
+
+    const atkUid = nextCardUid();
+    const afterAtk = playCard(
+      {
+        ...afterPower, isPlayerTurn: true, energy: 3,
+        hand: [{ ...getCard('strike_r')!, uid: atkUid, upgraded: false, upgradeCount: 0, costThisTurn: 0 }],
+      },
+      atkUid, afterPower.enemies[0].uid, p, p.relics, rng,
+    );
+    const strAfterAtk = getBuff(afterAtk.enemies[0].buffs, 'strength');
+
+    checks++;
+    let ok = true;
+    if (strAfterPower !== strBefore + 1) {
+      fail(area, `好奇：打出「${powerDef.name}」后觉醒者应 +1 力量（${strBefore} → ${strAfterPower}）`); ok = false;
+    }
+    if (strAfterAtk !== strAfterPower) {
+      fail(area, `好奇只对能力牌生效，打出攻击牌后力量不应变化（${strAfterPower} → ${strAfterAtk}）`); ok = false;
+    }
+    if (ok) {
+      console.log(`  [${area}] 好奇：打出能力牌「${powerDef.name}」→ 觉醒者 +1 力量；攻击牌不触发`);
+    }
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -3481,6 +3778,7 @@ export default async function main() {
   checkEnemyBlockLifecycle();
   checkEncounters();
   checkNewMonsters();
+  checkBossMechanics();
   checkSprites();
   checkConditionalCards();
   checkMap();

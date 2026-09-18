@@ -87,12 +87,15 @@ export function decayEnemyBuffs(enemy: EnemyInstance): EnemyInstance {
 
   // 部分敌人 buff 不衰减（如 back_attack, curl_up 等永久被动）
   // 标准衰减：vulnerable/weak/frail/locked_on 等
+  // ⚠️ intangible（复仇女神的「隔回合无形」）是 Duration 类，必须一起衰减 ——
+  //    之前它不在列表里，谁给敌人加上无形谁就变成**永久免疫**（潜在雷，这次 Nemesis 会踩到）。
   buffs = buffs.map(b => {
-    if (['vulnerable', 'weak', 'frail', 'locked_on', 'slow', 'marked'].includes(b.id)) {
+    if (['vulnerable', 'weak', 'frail', 'locked_on', 'slow', 'marked', 'intangible'].includes(b.id)) {
       return { ...b, amount: b.amount - 1 };
     }
     return b;
-  }).filter(b => b.amount > 0);
+  // time_warp 是 Counter：计数为 0 时也要保留条目，否则场上根本看不到这个计数器
+  }).filter(b => b.amount > 0 || b.id === 'time_warp');
 
   // 格挡在回合结束时移除（wiki Block: "By default, Block is removed at the end of each turn."）
   // 例外：持有壁垒（Barricade，如球形守卫）的敌人格挡不清零。

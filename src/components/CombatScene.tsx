@@ -512,7 +512,9 @@ export function CombatScene() {
               key={enemy.uid}
               enemy={enemy}
               onClick={() => handleEnemyClick(enemy.uid)}
-              isTargetable={targetingMode === 'enemy'}
+              // 生命链接倒下但会复活的暗灵仍留在数组里（isDead=true）——
+              // 它已经是「不可选目标」状态，这里别给可攻击高亮
+              isTargetable={targetingMode === 'enemy' && !enemy.isDead && enemy.currentHp > 0}
               isHit={attackingEnemyId === enemy.uid}
               isActing={actingEnemyUid === enemy.uid}
               size={enemySize}

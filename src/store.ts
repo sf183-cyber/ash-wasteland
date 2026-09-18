@@ -11,6 +11,7 @@ import type {
   CharacterId,
   MetaProgress,
   EnemyInstance,
+  EnemyDef,
   ShopState,
   EventChoice,
   EventOutcome,
@@ -35,6 +36,7 @@ import {
 } from './engine/combat';
 import { prepareEnemyTurn, executeOneEnemyAction, finishEnemyTurn } from './engine/combat/state';
 import { generateEncounter } from './engine/combat/encounter';
+import { markAsMinion } from './engine/combat/enemies';
 import { applyBuff, hasBuff, removeBuff } from './engine/combat/buffs';
 import {
   applyRelicOnAcquire, dispatchMetaRelics, computeRelicFlags,
@@ -425,6 +427,18 @@ export function spawnEnemies(
   return spawnEnemiesWithMeta(type, act, rng, ascension, {}).enemies;
 }
 
+/** 生成 def.party 声明的随从（每一只独立随机，原版就是「N random X」） */
+function rollParty(def: EnemyDef, rng: RNG): EnemyDef[] {
+  const spec = def.party;
+  if (!spec) return [];
+  const out: EnemyDef[] = [];
+  for (let i = 0; i < spec.count; i++) {
+    const picked = getEnemy(rng.pick(spec.from));
+    if (picked) out.push(picked);
+  }
+  return out;
+}
+
 /**
  * spawnEnemies 的带元信息版本：额外返回本次遭遇的**遭遇组 id 与族群标签**，
  * 供 store 记录「最近打过哪几场」，实现原版的
@@ -464,7 +478,14 @@ export function spawnEnemiesWithMeta(
   if (type === 'elite') {
     const elites = getEnemiesForAct(act, 'elite');
     const elite = rng.pick(elites);
-    return { enemies: [createEnemy(elite, ascension, rng)] };
+    const party = [createEnemy(elite, ascension, rng)];
+    // 精英战自带的随从（wiki: 小鬼头目 alongside 2 random Gremlins、工头 alongside 2 Slavers）
+    for (const def of rollParty(elite, rng)) {
+      let inst = createEnemy(def, ascension, rng);
+      if (elite.party?.minion) inst = markAsMinion(inst, elite.id);
+      party.push(inst);
+    }
+    return { enemies: party };
   }
 
   // 普通战：按遭遇组生成
@@ -1091,6 +1112,15 @@ export const useGame = create<GameStore>((set, get) => ({
     const result = isCombatOver(newCombat);
     if (result) {
       setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
+      return;
+    }
+
+    // 时空扭曲（时间吞噬者）：第 12 张牌打完 → 你的回合立即结束。
+    // 引擎层跑不了敌人回合，只置位；这里收尾把标记清掉并真的结束回合
+    // （延迟一点让最后一张牌的特效播完；期间重复触发由 animating 兜住）。
+    if (newCombat.endTurnRequested) {
+      set({ combat: { ...newCombat, endTurnRequested: false } });
+      setTimeout(() => get().endPlayerTurn(), ANIM.timeWarpEndTurnMs);
     }
   },
 

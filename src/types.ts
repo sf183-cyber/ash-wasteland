@@ -318,6 +318,13 @@ export interface EnemyDef {
   color: string;
   /** Boss 战同时出现的同伴（如多努与德卡），由 generateEncounter 一起生成 */
   bossParty?: string[];
+  /**
+   * 这场战斗**开局就带**的随机随从（wiki 里的「alongside N random X」）：
+   *   · 小鬼头目 → 2 只随机小鬼（且带「爪牙」标记：主人死了它们会逃跑）
+   *   · 工头     → 2 个随机奴隶主（蓝/红）
+   * minion = true 时随从会被打上 Minion 标记，主人不在场就退出战斗。
+   */
+  party?: { from: string[]; count: number; minion?: boolean };
   /** 开局自带的常驻 buff（板甲/工件/荆棘/再生/力量…），由 createEnemy 施加 */
   startBuffs?: {
     strength?: number; dexterity?: number; artifact?: number;
@@ -330,6 +337,20 @@ export interface EnemyDef {
     malleable?: number;
     /** 反应：受到攻击伤害时重掷自身意图（蠕动团） */
     reactive?: number;
+    /**
+     * 时空扭曲（时间吞噬者）：开局带上「计数 0」的时空扭曲。
+     * 玩家每打出 12 张牌就强制结束其回合，并给持有者 +2 力量（wiki Time Warp）。
+     */
+    timeWarp?: number;
+    /**
+     * 生命链接（暗灵）：死亡时若同类还有存活，2 个己方回合后以 50% 生命复活（wiki Life Link）。
+     * 1 = 拥有该能力。
+     */
+    lifeLink?: number;
+    /**
+     * 好奇（觉醒者）：玩家每打出一张能力牌，持有者获得等量力量（wiki Curiosity）。
+     */
+    curiosity?: number;
   };
   /** 开局自带的格挡（球形守卫 40） */
   startBlock?: number;
@@ -370,6 +391,12 @@ export interface EnemyInstance {
   aiState?: Record<string, number | string | boolean>;
   /** 青铜球「停滞」夺走的牌：该敌人死亡时归还到玩家弃牌堆 */
   stasisCard?: CardInstance;
+  /**
+   * 暗灵「生命链接」：死亡但同类还有存活时，不真正离场，
+   * 而是记下「还需几个己方回合复活」（wiki: revives in 2 turns）。
+   * 期间 isDead 仍为 true，因此不可被选为目标、也不参与行动。
+   */
+  reviveIn?: number;
 }
 
 // -------------------- 遗物 --------------------
@@ -627,6 +654,12 @@ export interface CombatState {
    * 由 store 订阅统一落盘到 player.deck 后清空 —— 与 potionGrants / autoPotionUsed 同一套交接模式。
    */
   pendingDeckAdds: string[];
+  /**
+   * 时空扭曲（时间吞噬者）触发时置位：第 12 张牌打完后**立即结束玩家回合**。
+   * 引擎层没法自己跑「敌人回合」，所以按 pendingDeckAdds 那套交接模式交给 store 处理，
+   * store 跑完 endPlayerTurn 后清空。
+   */
+  endTurnRequested?: boolean;
 }
 
 export interface LogEntry {

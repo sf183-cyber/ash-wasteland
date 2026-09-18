@@ -16,7 +16,7 @@ import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { ENCOUNTERS, encounterEnemyIds } from '../src/data/encounters';
-import { SPRITE_BOX, SPRITE_IDS, SHEET_SIZE } from '../src/data/sprites';
+import { SPRITE_BOX, SPRITE_IDS, SHEET_SIZE, M2_BOX, M2_KEYS } from '../src/data/sprites';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
@@ -3252,7 +3252,72 @@ function checkSprites() {
     }
   }
 
-  // ---- 5. 仍未配置立绘的敌人（信息项，不是缺陷：这批素材只覆盖高等级怪）----
+  // ---- 5. 高等级素材（Monster2）12 张全部用上，且**分布在三幕** ----
+  // 这批素材是高等级怪，但「全挤在第二/三幕」会让第一幕清一色 m1 立绘；
+  // 与第一幕的 the_guardian / sentry / lagavulin 成对对调后分布为 3 / 4 / 5。
+  {
+    const boxToKey = new Map<string, string>();
+    for (const k of M2_KEYS) boxToKey.set(M2_BOX[k].join(','), k as string);
+    const actsOf = new Map<string, readonly number[]>();
+    for (const def of ENEMIES) actsOf.set(def.id, def.acts ?? []);
+
+    const used = new Map<string, string[]>();      // m2 具名框 → 使用它的敌人 id
+    const m2Acts = new Map<number, string[]>();    // 幕 → 用了 m2 立绘的敌人 id
+
+    for (const [id, ref] of Object.entries(SPRITE_BOX)) {
+      if (ref.sheet !== 'm2') continue;
+      const key = boxToKey.get(ref.box.join(','));
+      if (!key) {
+        fail(area, `${id} 挂在 m2 表上，但框 ${ref.box.join(',')} 不在 M2_BOX 里（坐标写错了？）`);
+        continue;
+      }
+      if (!used.has(key)) used.set(key, []);
+      used.get(key)!.push(id);
+      for (const a of actsOf.get(id) ?? []) {
+        if (!m2Acts.has(a)) m2Acts.set(a, []);
+        m2Acts.get(a)!.push(id);
+      }
+    }
+
+    const unused = M2_KEYS.filter(k => !used.has(k as string));
+    checks++;
+    if (unused.length > 0) fail(area, `以下高等级素材没有任何敌人使用：${unused.join('、')}`);
+    else console.log(`  [${area}] ${M2_KEYS.length} 张 Monster2 立绘全部投入使用`);
+
+    const emptyActs = [1, 2, 3].filter(a => (m2Acts.get(a) ?? []).length === 0);
+    const describe = (a: number) => (m2Acts.get(a) ?? []).join('、') || '无';
+    checks++;
+    if (emptyActs.length > 0) {
+      fail(area, `第 ${emptyActs.join('、')} 幕没有任何高等级立绘（要求分布三幕）；`
+        + `实际 一幕 ${describe(1)} / 二幕 ${describe(2)} / 三幕 ${describe(3)}`);
+    } else {
+      console.log(`  [${area}] 高等级立绘分布三幕 —— 一幕 ${describe(1)}`
+        + ` / 二幕 ${describe(2)} / 三幕 ${describe(3)}`);
+    }
+  }
+
+  // ---- 6. 同伴 / 召唤物复用召唤者的立绘（按像素框判定，不看是否同一对象）----
+  {
+    const pairs: [string, string][] = [
+      ['deca', 'donu'],
+      ['bronze_orb', 'bronze_automaton'],
+      ['torch_head', 'the_collector'],
+      ['dagger', 'reptomancer'],
+    ];
+    const bad: string[] = [];
+    for (const [minion, owner] of pairs) {
+      const a = SPRITE_BOX[minion], b = SPRITE_BOX[owner];
+      if (!a || !b) { bad.push(`${minion}/${owner} 缺配置`); continue; }
+      if (a.sheet !== b.sheet || a.box.join(',') !== b.box.join(',')) {
+        bad.push(`${minion}(${a.sheet}) ≠ ${owner}(${b.sheet})`);
+      }
+    }
+    checks++;
+    if (bad.length > 0) fail(area, `召唤物与召唤者立绘不一致：${bad.join('、')}`);
+    else console.log(`  [${area}] 4 个同伴/召唤物均复用召唤者的立绘`);
+  }
+
+  // ---- 7. 仍未配置立绘的敌人（信息项，不是缺陷：这批素材只覆盖高等级怪）----
   {
     const noSprite = ENEMIES
       .filter(e => !SPRITE_IDS.includes(e.id))

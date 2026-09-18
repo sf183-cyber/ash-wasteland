@@ -2,10 +2,16 @@
 // 怪物立绘坐标表（纯数据，不含 Vite 环境依赖 —— 验证器可直接 import）
 //
 // 两张素材表，都是 2048x2048，因此坐标可互换：
-//   · Monster.png  —— 15 只，第一幕为主（首领/精英/普通 + 第二幕的哨卫）
-//   · Monster2.png —— 12 只，**高等级怪物**：第二、三幕的全部精英与首领
+//   · Monster.png  —— 15 只（第一幕的普通怪 + 6 张精英/首领立绘）
+//   · Monster2.png —— 12 只高等级怪物
 //
-// 边界框由像素分析得出（对 alpha>8 的前景做连通域，见 .workbuddy 下的分析脚本），
+// 高等级素材**分布在三幕**，不是只在第二/三幕：
+//   第一幕 3 张（the_guardian / lagavulin / sentry 三个位置）
+//   第二幕 4 张、第三幕 5 张
+// 第一幕腾出来的 3 张 m1 立绘（机械装甲人形 / 灰胖巨怪 / 紫水晶星体）
+// 反过来补到第二、三幕，两边都不落兜底。理由见下方 M2 段的注释。
+//
+// 边界框由像素分析得出（对 alpha>8 的前景做连通域，见技能 sprite-sheet-intake），
 // 不等宽不等高。
 // ============================================================
 
@@ -34,6 +40,10 @@ export const FALLBACK_SPRITE: SpriteRef = { sheet: 'm1', box: [27, 1116, 474, 40
 //   行1 精英 (3):  gremlin_nob, lagavulin, sentry
 //   行2 普通 (4):  cultist, jaw_worm, acid_slime_m, spike_slime_m
 //   行3 普通 (5):  green_louse, red_louse, fungi_beast, blue_slaver, red_slaver
+//
+// 外观备注（定对调方案时用得上）：
+//   the_guardian = 灰蓝机械装甲人形   lagavulin = 灰胖巨怪持杖
+//   sentry       = 紫色水晶星体       gremlin_nob = 红角巨怪持骨棒
 // ------------------------------------------------------------
 const M1: Record<string, [number, number, number, number]> = {
   slime_boss:    [47,   24,  553, 476],
@@ -62,8 +72,17 @@ const M1: Record<string, [number, number, number, number]> = {
 // 立绘与原版敌人的对应是**视觉近似**：原版怪物形象很具体（刺书是一本书、
 // 巨首是一颗石头脑袋），这批素材是通用高魔怪，因此按「气质 / 体量最接近」挑选，
 // 而非形状一一对应；匹配最紧的几处标了 ★。
+//
+// 为什么第一幕也分到 3 张：这批素材全是高等级怪，但第一幕的
+// the_guardian / sentry / lagavulin 三张立绘恰好与
+// brassSpider（机械）/ crystalGolem（紫水晶）/ iceBeast（重甲巨兽）气质吻合，
+// 于是做**成对对调** —— 把 m1 的这三张换到第二、三幕去接更合适的位置：
+//   the_guardian（机械装甲人形）→ bronze_automaton（同为机械装甲人形）★★★
+//   sentry      （紫水晶星体）  → donu（几何水晶造物，同伴 deca 同图）  ★★★
+//   lagavulin   （灰胖巨怪持杖）→ taskmaster（残暴监工，同为壮硕蛮怪）  ★★
+// 两边都不落兜底，且第一幕不再是清一色 m1。
 // ------------------------------------------------------------
-const M2: Record<string, [number, number, number, number]> = {
+export const M2_BOX: Record<string, [number, number, number, number]> = {
   lavaGolem:      [14,   20,   518, 616],   // 熔岩魔像
   frostLich:      [542,  20,   465, 616],   // 冰霜巫妖
   iceBeast:       [1002, 121,  510, 523],   // 冰晶雪怪
@@ -78,45 +97,58 @@ const M2: Record<string, [number, number, number, number]> = {
   redDragon:      [1488, 1400, 546, 585],   // 红龙
 };
 
+/** Monster.png 的具名框 → SpriteRef（用于把某只怪的立绘借给别的怪） */
+const m1 = (key: keyof typeof M1): SpriteRef => ({
+  sheet: 'm1',
+  box: [...M1[key]] as [number, number, number, number],
+});
+
 /** Monster2 的具名框 → SpriteRef */
-export const M2_KEYS = Object.keys(M2) as (keyof typeof M2)[];
-const m2 = (key: keyof typeof M2): SpriteRef => ({
+export const M2_KEYS = Object.keys(M2_BOX) as (keyof typeof M2_BOX)[];
+const m2 = (key: keyof typeof M2_BOX): SpriteRef => ({
   sheet: 'm2',
-  box: [...M2[key]] as [number, number, number, number],
+  box: [...M2_BOX[key]] as [number, number, number, number],
 });
 
 // ============================================================
 // 敌人 id → 立绘
 // ============================================================
 export const SPRITE_BOX: Record<string, SpriteRef> = {
-  // ---- Monster.png ----
+  // ---- Monster.png：15 张按同名 id 直接挂上（第一幕普通怪 + 未参与对调的精英/首领）----
   ...Object.fromEntries(Object.entries(M1).map(([id, box]) => [
     id, { sheet: 'm1' as SheetKey, box } as SpriteRef,
   ])),
 
-  // ---- Monster2.png：第二 / 第三幕的精英与首领 ----
-  // 第二幕精英
+  // ---- 第一幕：借用 3 张高等级素材（与第二/三幕成对对调，见文件头注释）----
+  the_guardian:    m2('brassSpider'),    // ★ 机械装甲人形 ↔ 黄铜机械蜘蛛
+  sentry:          m2('crystalGolem'),  // ★★ 紫色水晶星体 ↔ 紫晶石魔
+  lagavulin:       m2('iceBeast'),      // ★ 重甲巨兽 ↔ 冰晶雪怪
+
+  // ---- 第二幕精英 ----
   gremlin_leader:  m2('giantWasp'),      // 虫群头目 ↔ 蜂群首领（同为召唤系）
   book_of_stabbing: m2('toxicShroom'),   // ★ 无生命却会反击的造物 ↔ 原地生长的毒菇
-  taskmaster:      m2('hornedDemon'),    // 残暴监工
-  // 第二幕首领
-  bronze_automaton: m2('brassSpider'),   // ★ 黄铜机械体，最贴的一组
+  taskmaster:      m1('lagavulin'),      // ★ 残暴监工 ↔ 灰胖巨怪持杖（换到 m1 空出的位）
+
+  // ---- 第二幕首领 ----
+  bronze_automaton: m1('the_guardian'),  // ★★ 机械装甲人形，两边同形
   the_champ:        m2('skeletonKnight'),// ★ 重甲持械的战士
   the_collector:    m2('frostLich'),     // ★ 长袍施法者 + 召唤仆从
-  // 第三幕精英
+
+  // ---- 第三幕精英 ----
   giant_head:      m2('lavaGolem'),      // 体量最大的素材给血量最高的精英
-  nemesis:         m2('iceBeast'),       // 苍白幽冷、非人的形态
+  nemesis:         m2('hornedDemon'),    // 红角恶魔（接 iceBeast 让位给第一幕）
   reptomancer:     m2('seaDragon'),      // ★ 爬虫法师 ↔ 龙蛇
-  // 第三幕首领
+
+  // ---- 第三幕首领 ----
   awakened_one:    m2('redDragon'),      // ★ 死后重生蜕变的巨龙
   time_eater:      m2('treant'),         // 古老恒久的存在
-  donu:            m2('crystalGolem'),   // ★ 几何结晶形体 + 光束
+  donu:            m1('sentry'),         // ★★ 几何水晶造物，两边同形
 
   // ---- 同伴 / 召唤物：复用召唤者的立绘，保持场上视觉一致 ----
-  deca:            m2('crystalGolem'),   // 多努的同伴（原版两者同形）
-  bronze_orb:      m2('brassSpider'),    // 青铜自动机的召唤物
-  torch_head:      m2('hornedDemon'),    // 收藏家的召唤物（火）
-  dagger:          m2('giantWasp'),      // 爬虫法师的召唤物（小而凶）
+  deca:            m1('sentry'),         // 多努的同伴（原版两者同形）
+  bronze_orb:      m1('the_guardian'),   // 青铜自动机的召唤物（与其召唤者同图）
+  torch_head:      m2('frostLich'),      // 收藏家的召唤物（与其召唤者同图）
+  dagger:          m2('seaDragon'),      // 爬虫法师的召唤物（与其召唤者同图）
 };
 
 /** 已配置专属立绘的敌人 id */

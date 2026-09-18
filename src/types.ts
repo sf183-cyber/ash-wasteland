@@ -324,6 +324,12 @@ export interface EnemyDef {
   movePattern?: string[];      // 顺序模式
   /** 出现于第几幕（1/2/3）。缺省视为仅第一幕。同名敌人可在多幕回归。 */
   acts?: number[];
+  /**
+   * 作为**精英**出现于第几幕（缺省 = acts）。
+   * 哨兵是唯一特例：第一幕以「三只一组」的精英登场，第二幕只在困难池里当普通怪
+   * （wiki Sentry: "In Act 2, a Sentry can be fought as a common Enemy."）。
+   */
+  eliteActs?: number[];
   /** 死亡时触发的被动（custom 名，见 engine/combat/enemies.ts 的 applyEnemyOnDeath） */
   onDeath?: string;
   /** 自定义 AI 脚本名（aiType === 'custom' 时由 pickNextMove 分派） */

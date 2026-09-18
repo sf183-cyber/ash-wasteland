@@ -485,6 +485,12 @@ export function spawnEnemiesWithMeta(
       if (elite.party?.minion) inst = markAsMinion(inst, elite.id);
       party.push(inst);
     }
+    // 哨兵精英战：三只同场，**中间**那只的招式顺序相反（wiki Sentry：
+    // "In the Elite encounter, the middle Sentry instead uses Beam followed by Bolt"）。
+    // 不这么做三只会同时「电击」，每回合白塞 6 张茫然，与原版节奏不符。
+    if (elite.id === 'sentry' && party.length >= 2) {
+      party[1] = { ...party[1], aiState: { ...party[1].aiState, patternOffset: 1 } };
+    }
     return { enemies: party };
   }
 

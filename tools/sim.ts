@@ -3996,6 +3996,147 @@ async function checkCombatFeedback() {
   }
 }
 
+// ============================================================
+// 精英 / 首领战的「开局同场」构成 —— 逐场对齐 wiki
+// （这是「怪物够不够」之外的另一半：怪名册齐了，但一场仗里出现几只、谁陪着谁
+//   同样要跟原版一致，否则难度和观感都会偏。）
+// ============================================================
+function checkFightComposition() {
+  const area = '战斗构成';
+
+  // ---- 1. 每幕精英池与 wiki 一致 ----
+  // wiki Elites：Act1 = Gremlin Nob / Lagavulin / Sentries（三只一组）
+  //              Act2 = Book of Stabbing / Gremlin Leader / Taskmaster
+  //              Act3 = Giant Head / Nemesis / Reptomancer
+  // ⚠️ 哨兵是陷阱：acts 是 [1, 2]（第二幕困难池里当普通怪），但**不是**第二幕精英。
+  {
+    const wiki: [number, string[]][] = [
+      [1, ['gremlin_nob', 'lagavulin', 'sentry']],
+      [2, ['book_of_stabbing', 'gremlin_leader', 'taskmaster']],
+      [3, ['giant_head', 'nemesis', 'reptomancer']],
+    ];
+    const diffs: string[] = [];
+    for (const [act, wantIds] of wiki) {
+      const got = getEnemiesForAct(act, 'elite').map(e => e.id).sort();
+      const want = [...wantIds].sort();
+      if (got.join(',') !== want.join(',')) {
+        diffs.push(`第 ${act} 幕精英池 = ${got.join('/')}，wiki = ${want.join('/')}`);
+      }
+    }
+    checks++;
+    if (diffs.length > 0) fail(area, diffs.join('；'));
+    else console.log(`  [${area}] 三幕精英池与 wiki 一致（哨兵只在第一幕算精英）`);
+  }
+
+  // ---- 2. 第一幕哨兵精英战：三只同场，中间那只起手相反 ----
+  {
+    const rng = new RNG(4242);
+    let scene: EnemyInstance[] | null = null;
+    for (let i = 0; i < 400 && !scene; i++) {
+      const spawn = spawnEnemiesWithMeta('elite', 1, rng, 0, {});
+      if (spawn.enemies[0]?.def.id === 'sentry') scene = spawn.enemies;
+    }
+    checks++;
+    if (!scene) {
+      fail(area, '400 次抽样都没抽到第一幕哨兵精英（精英池或抽样有问题）');
+    } else if (scene.length !== 3 || scene.some(e => e.def.id !== 'sentry')) {
+      fail(area, `第一幕哨兵精英应为 3 只哨兵同场，实测 ${scene.length} 只：${scene.map(e => e.def.id).join('+')}`);
+    } else {
+      // 走真实开局路径（initCombat），确认起手顺序：中间那只 Beam，两侧 Bolt
+      const c = initCombat(makePlayer('ironclad'), scene, rng, 0);
+      const firsts = c.enemies.map(e => e.nextMoveId);
+      const middleFlags = c.enemies.map(e => e.aiState?.patternOffset === 1);
+      if (middleFlags.filter(Boolean).length !== 1) {
+        fail(area, `哨兵精英战应恰有 1 只是「中间那只」（实际标记：${middleFlags.join(',')}）`);
+      } else if (firsts[0] !== 'bolt' || firsts[1] !== 'beam' || firsts[2] !== 'bolt') {
+        fail(area, `哨兵起手顺序应为 电击/光束/电击，实测 ${firsts.join('/')}`);
+      } else {
+        console.log(`  [${area}] 哨兵精英战：3 只同场，中间那只起手相反（${firsts.join('/')}）`);
+      }
+    }
+  }
+
+  // ---- 3. 第二幕精英里不许出现哨兵 ----
+  {
+    const rng = new RNG(9091);
+    let bad = 0;
+    for (let i = 0; i < 400; i++) {
+      const spawn = spawnEnemiesWithMeta('elite', 2, rng, 0, {});
+      if (spawn.enemies.some(e => e.def.id === 'sentry')) bad++;
+    }
+    checks++;
+    if (bad > 0) {
+      fail(area, `第二幕精英战出现哨兵 ${bad}/400 次（原版第二幕精英只有刺书 / 小鬼头目 / 工头）`);
+    } else {
+      console.log(`  [${area}] 第二幕 400 次精英抽样未出现哨兵`);
+    }
+  }
+
+  // ---- 4. 爬虫法师：开局就有 2 把匕首同场（且带 Minion 标记） ----
+  {
+    const rng = new RNG(5150);
+    let scene: EnemyInstance[] | null = null;
+    for (let i = 0; i < 400 && !scene; i++) {
+      const spawn = spawnEnemiesWithMeta('elite', 3, rng, 0, {});
+      if (spawn.enemies[0]?.def.id === 'reptomancer') scene = spawn.enemies;
+    }
+    checks++;
+    if (!scene) {
+      fail(area, '400 次抽样都没抽到爬虫法师');
+    } else {
+      const daggers = scene.filter(e => e.def.id === 'dagger');
+      if (scene.length !== 3 || daggers.length !== 2) {
+        fail(area, `爬虫法师开局应带 2 把匕首同场（共 3 只），实测 ${scene.length} 只：${scene.map(e => e.def.id).join('+')}`);
+      } else if (daggers.some(d => getBuff(d.buffs, 'minion') <= 0)) {
+        fail(area, '爬虫法师的匕首应带 Minion 标记（召唤者死后退出战斗）');
+      } else {
+        console.log(`  [${area}] 爬虫法师开局 2 把匕首同场（Minion 标记正常）`);
+      }
+    }
+  }
+
+  // ---- 5. 觉醒者：开局 2 只邪教徒同场（且**不是** Minion） ----
+  {
+    const rng = new RNG(6161);
+    let scene: EnemyInstance[] | null = null;
+    for (let i = 0; i < 400 && !scene; i++) {
+      const spawn = spawnEnemiesWithMeta('boss', 3, rng, 0, {});
+      if (spawn.enemies[0]?.def.id === 'awakened_one') scene = spawn.enemies;
+    }
+    checks++;
+    if (!scene) {
+      fail(area, '400 次抽样都没抽到觉醒者');
+    } else {
+      const cultists = scene.filter(e => e.def.id === 'cultist');
+      if (scene.length !== 3 || cultists.length !== 2) {
+        fail(area, `觉醒者开局应有 2 只邪教徒同场（共 3 只），实测 ${scene.length} 只：${scene.map(e => e.def.id).join('+')}`);
+      } else if (cultists.some(c => getBuff(c.buffs, 'minion') > 0)) {
+        fail(area, '觉醒者身边的邪教徒不该带 Minion 标记（wiki：Fatal 效果照常触发）');
+      } else {
+        console.log(`  [${area}] 觉醒者开局 2 只邪教徒同场（未标记 Minion）`);
+      }
+    }
+  }
+
+  // ---- 6. 多努与德卡始终同场（防止 bossParty 被误删） ----
+  {
+    const rng = new RNG(7171);
+    let scene: EnemyInstance[] | null = null;
+    for (let i = 0; i < 400 && !scene; i++) {
+      const spawn = spawnEnemiesWithMeta('boss', 3, rng, 0, {});
+      if (spawn.enemies[0]?.def.id === 'donu') scene = spawn.enemies;
+    }
+    checks++;
+    if (!scene) {
+      fail(area, '400 次抽样都没抽到多努');
+    } else if (scene.length !== 2 || scene[1].def.id !== 'deca') {
+      fail(area, `多努应与德卡同场（共 2 只），实测 ${scene.length} 只：${scene.map(e => e.def.id).join('+')}`);
+    } else {
+      console.log(`  [${area}] 多努与德卡同场`);
+    }
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -4009,6 +4150,7 @@ export default async function main() {
   checkEncounters();
   checkNewMonsters();
   checkBossMechanics();
+  checkFightComposition();
   checkAscensionPrecise();
   await checkCombatFeedback();
   checkSprites();

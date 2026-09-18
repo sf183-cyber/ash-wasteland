@@ -951,6 +951,10 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     aiType: 'custom',
     customAi: 'reptomancer',
     firstMove: 'spawn_dagger',
+    // 原版开场就有 2 把匕首同场（wiki Reptomancer「Found With: Two other Daggers」），
+    // 之后她的首招「召唤匕首」再把数量往上推（场上上限 4）。匕首是 Minion ——
+    // 爬虫法师一死它们就退出战斗。
+    party: { from: ['dagger'], count: 2, minion: true },
     moves: [
       {
         id: 'spawn_dagger',
@@ -1012,6 +1016,10 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     aiType: 'custom',
     customAi: 'awakened_one',
     firstMove: 'slash',
+    // 这场 BOSS 战开局长着 **2 只邪教徒**同场（wiki Cultist「Act 3: In the
+    // Awakened One boss fight, alongside: 1 other Cultist」）。注意它们**不是**
+    // Minion：击杀时 Fatal 类效果照常触发（wiki 明确说明）。
+    bossParty: ['cultist', 'cultist'],
     // 好奇（wiki Curiosity）：玩家每打出一张能力牌，觉醒者获得 1 点力量。
     // ⚠️ A19+ 原版为 2，本项目的飞升升档统一走 engine/ascension.ts 的类型近似，这里先给 1。
     startBuffs: { regen: 10, curiosity: 1 },

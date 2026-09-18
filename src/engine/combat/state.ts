@@ -124,9 +124,12 @@ export function initCombat(
   // 没有声明 firstMove 的敌人，开局招式由 AI 决定 —— 否则 nextMoveId 为空，
   // executeEnemyTurn 里「按 nextMoveId 找 usedMove」会落空，首回合的招式 custom
   // 被静默跳过（尖塔增生的「收束」、蠕动团的「寄生」都是这么漏掉的）。
-  state.enemies = state.enemies.map(e =>
-    setIntentFromNextMove(e.nextMoveId ? e : pickNextMove(e, rng, state.ascension))
-  );
+  state.enemies = state.enemies.map(e => {
+    // 带 patternOffset 的个体（哨兵精英战中间那只）也必须走 AI 决策，
+    // 否则 firstMove 会把它的起手顺序覆盖回和另外两只一样。
+    const byAi = !e.nextMoveId || typeof e.aiState?.patternOffset === 'number';
+    return setIntentFromNextMove(byAi ? pickNextMove(e, rng, state.ascension) : e);
+  });
 
   return state;
 }

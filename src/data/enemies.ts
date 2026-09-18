@@ -522,6 +522,8 @@ const ACT1_ENEMIES: EnemyDef[] = [
   {
     id: 'sentry',
     acts: [1, 2],
+    // 第二幕不是精英 —— 只在困难池的「哨兵 + 球形守卫」里当普通怪登场
+    eliteActs: [1],
     name: '哨兵',
     maxHp: [30, 33],
     hpRange: [31, 36], // A8+
@@ -529,6 +531,10 @@ const ACT1_ENEMIES: EnemyDef[] = [
     isElite: true,
     aiType: 'pattern',
     firstMove: 'bolt',
+    // 原版第一幕的哨兵精英战是**三只同场**（wiki: "Sentry is an Elite found in
+    // Act 1 in groups of three"）。三只里「中间」那只的招式顺序相反（Beam → Bolt），
+    // 由 store 生成战斗时打上 aiState.patternOffset = 1（见 spawnEnemiesWithMeta）。
+    party: { from: ['sentry'], count: 2 },
     movePattern: ['bolt', 'beam'],
     moves: [
       {
@@ -867,7 +873,17 @@ export function getEnemy(id: string): EnemyDef | undefined {
 
 // 该幕该类型是否存在专属敌人（供验证器检出数据缺口）
 export function hasActPool(act: number, type: 'monster' | 'elite' | 'boss'): boolean {
-  return ENEMIES.some(e => (e.acts ?? [1]).includes(act) && matchType(e, type));
+  return ENEMIES.some(e => matchType(e, type) && actsOf(e, type).includes(act));
+}
+
+/**
+ * 敌人「在哪些幕以该档位出现」。
+ * 精英允许用 eliteActs 覆盖 acts —— 哨兵的 acts 是 [1, 2]（两幕都有它），
+ * 但它**只在第一幕算精英**；第二幕它是困难池里的普通怪。
+ */
+function actsOf(e: EnemyDef, type: 'monster' | 'elite' | 'boss'): number[] {
+  if (type === 'elite' && e.eliteActs) return e.eliteActs;
+  return e.acts ?? [1];
 }
 
 function matchType(e: EnemyDef, type: 'monster' | 'elite' | 'boss'): boolean {
@@ -878,7 +894,7 @@ function matchType(e: EnemyDef, type: 'monster' | 'elite' | 'boss'): boolean {
 
 export function getEnemiesForAct(act: number, type: 'monster' | 'elite' | 'boss'): EnemyDef[] {
   const byType = ENEMIES.filter(e => matchType(e, type));
-  const pool = byType.filter(e => (e.acts ?? [1]).includes(act));
+  const pool = byType.filter(e => actsOf(e, type).includes(act));
   // 兜底：某一幕的该类型敌人尚未填充时退回全池，避免 rng.pick([]) 崩溃。
   // 这是数据缺口而非正常状态 —— hasActPool() 会把它暴露出来，验证器报 WARN。
   return pool.length > 0 ? pool : byType;

@@ -189,7 +189,10 @@ export function pickNextMove(enemy: EnemyInstance, rng: RNG, ascension: number =
   // （原先只认 sequential，导致 3 个声明为 pattern 的敌人退化成随机出招）
   if (!moveId && enemy.def.movePattern && enemy.def.movePattern.length > 0) {
     if (enemy.def.aiType === 'sequential' || enemy.def.aiType === 'pattern') {
-      moveId = enemy.def.movePattern[hist.length % enemy.def.movePattern.length];
+      // patternOffset：同族个体错开起手顺序（哨兵精英战的中间那只反着出）
+      const pat = enemy.def.movePattern;
+      const off = typeof enemy.aiState?.patternOffset === 'number' ? enemy.aiState.patternOffset : 0;
+      moveId = pat[(hist.length + off) % pat.length];
     }
   }
 

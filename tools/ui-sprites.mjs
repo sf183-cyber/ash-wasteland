@@ -56,14 +56,18 @@ try {
     const m = await import(`${src}/data/sprites.ts`);
     return {
       entries: Object.entries(m.SPRITE_BOX).map(([id, r]) => ({ id, sheet: r.sheet, box: r.box })),
+      sheetFile: m.SHEET_FILE,
     };
   }, SRC);
 
-  const highTier = spec.entries.filter(e => e.sheet === 'm2');
-  console.log(`\n=== 立绘渲染验证：Monster2.png 共 ${highTier.length} 个框 ===`);
+  // 核对**全部**立绘条目，不只 m2：
+  // 立绘会在两张表之间「借调」（如第一幕借 Monster2 的机械蜘蛛、第二幕首领借
+  // Monster.png 的机械装甲人形），只测一张表会漏掉借调出去的那一半。
+  const all = spec.entries;
+  console.log(`\n=== 立绘渲染验证：共 ${all.length} 个框（Monster.png + Monster2.png）===`);
 
   const batches = [];
-  for (let i = 0; i < highTier.length; i += 3) batches.push(highTier.slice(i, i + 3));
+  for (let i = 0; i < all.length; i += 3) batches.push(all.slice(i, i + 3));
 
   let checked = 0;
   for (const [bi, batch] of batches.entries()) {
@@ -115,7 +119,8 @@ try {
     for (let k = 0; k < Math.min(rendered.length, batch.length); k++) {
       const got = rendered[k], want = batch[k];
       const [x, y, w, h] = want.box;
-      if (!got.bg.includes('Monster2.png')) fail(`${want.id} 的立绘不是取自 Monster2.png：${got.bg}`);
+      const wantFile = spec.sheetFile[want.sheet];
+      if (!got.bg.includes(wantFile)) fail(`${want.id} 的立绘应取自 ${wantFile}，实测 ${got.bg}`);
       if (got.cropW !== w || got.cropH !== h) fail(`${want.id} 裁切尺寸应为 ${w}×${h}，实测 ${got.cropW}×${got.cropH}`);
       if (got.pos !== `-${x}px -${y}px`) fail(`${want.id} background-position 应为 -${x}px -${y}px，实测 ${got.pos}`);
       if (got.outW <= 0 || got.outH <= 0) fail(`${want.id} 占位尺寸为 0，立绘不可见`);
@@ -130,8 +135,10 @@ try {
   ok(`${checked} 个立绘的裁切尺寸 / 偏移 / 素材来源全部与 sprites.ts 一致`);
 
   const loaded = await page.evaluate(() => performance.getEntriesByType('resource').map(e => e.name));
-  if (!loaded.some(n => n.includes('Monster2.png'))) fail('浏览器没有加载 Monster2.png（立绘会是空白）');
-  else ok('Monster2.png 已被浏览器成功加载');
+  for (const f of Object.values(spec.sheetFile)) {
+    if (!loaded.some(n => n.includes(f))) fail(`浏览器没有加载 ${f}（立绘会是空白）`);
+    else ok(`${f} 已被浏览器成功加载`);
+  }
 
   if (errors.length > 0) fail(`页面错误：${errors.slice(0, 5).join(' | ')}`);
   else ok('无页面错误');

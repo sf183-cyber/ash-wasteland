@@ -16,7 +16,10 @@ import { POTIONS } from '../src/data/potions';
 import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { ENCOUNTERS, encounterEnemyIds } from '../src/data/encounters';
-import { SPRITE_BOX, SPRITE_IDS, SHEET_SIZE, M2_BOX, M2_KEYS, ART_DEBT } from '../src/data/sprites';
+import {
+  SPRITE_BOX, SPRITE_IDS, SHEET_SIZE,
+  M1_BOX, M2_BOX, M3_BOX, ART_DEBT, SHEET_FILE,
+} from '../src/data/sprites';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
@@ -3342,12 +3345,40 @@ function checkSprites() {
     }
   }
 
+  // ---- 4.5 三张素材表的具名框必须**全部投入使用**（防「换了映射后漏掉一张」）----
+  //  这条是从「12 张 m2 立绘全部用上」一般化来的：以前只查 m2，于是 m3 接了 12 张却
+  //  有一张没挂上去，也不会有人发现。现在三张表一视同仁。
+  {
+    const tables: [string, Record<string, [number, number, number, number]>][] = [
+      [SHEET_FILE.m1, M1_BOX],
+      [SHEET_FILE.m2, M2_BOX],
+      [SHEET_FILE.m3, M3_BOX],
+    ];
+    const bad: string[] = [];
+    const lines: string[] = [];
+    for (const [file, box] of tables) {
+      const keys = Object.keys(box);
+      const boxSet = new Set(keys.map(k => box[k].join(',')));
+      const used = new Set<string>();
+      for (const ref of Object.values(SPRITE_BOX)) {
+        const key = ref.box.join(',');
+        if (boxSet.has(key)) used.add(key);
+      }
+      const unused = keys.filter(k => !used.has(box[k].join(',')));
+      if (unused.length > 0) bad.push(`${file} 的 ${unused.join('、')} 没有任何敌人使用`);
+      lines.push(`${file} ${keys.length - unused.length}/${keys.length}`);
+    }
+    checks++;
+    if (bad.length > 0) fail(area, `素材表上有具名框没被任何敌人使用：${bad.join('；')}`);
+    else console.log(`  [${area}] 三张素材表的具名框全部投入使用（${lines.join('、')}）`);
+  }
+
   // ---- 5. 高等级素材（Monster2）12 张全部用上，且**分布在三幕** ----
   // 这批素材是高等级怪，但「全挤在第二/三幕」会让第一幕清一色 m1 立绘；
   // 与第一幕的 the_guardian / sentry / lagavulin 成对对调后分布为 3 / 4 / 5。
   {
     const boxToKey = new Map<string, string>();
-    for (const k of M2_KEYS) boxToKey.set(M2_BOX[k].join(','), k as string);
+    for (const k of Object.keys(M2_BOX)) boxToKey.set(M2_BOX[k].join(','), k);
     const actsOf = new Map<string, readonly number[]>();
     for (const def of ENEMIES) actsOf.set(def.id, def.acts ?? []);
 
@@ -3369,10 +3400,10 @@ function checkSprites() {
       }
     }
 
-    const unused = M2_KEYS.filter(k => !used.has(k as string));
+    const unused = Object.keys(M2_BOX).filter(k => !used.has(k));
     checks++;
     if (unused.length > 0) fail(area, `以下高等级素材没有任何敌人使用：${unused.join('、')}`);
-    else console.log(`  [${area}] ${M2_KEYS.length} 张 Monster2 立绘全部投入使用`);
+    else console.log(`  [${area}] ${Object.keys(M2_BOX).length} 张 Monster2 立绘全部投入使用`);
 
     const emptyActs = [1, 2, 3].filter(a => (m2Acts.get(a) ?? []).length === 0);
     const describe = (a: number) => (m2Acts.get(a) ?? []).join('、') || '无';

@@ -1,9 +1,10 @@
 // ============================================================
 // 怪物立绘坐标表（纯数据，不含 Vite 环境依赖 —— 验证器可直接 import）
 //
-// 两张素材表，都是 2048x2048，因此坐标可互换：
+// 三张素材表，都是 2048x2048，因此坐标可互换：
 //   · Monster.png  —— 15 只（第一幕的普通怪 + 6 张精英/首领立绘）
-//   · Monster2.png —— 12 只高等级怪物
+//   · Monster2.png —— 12 只高等级怪物（第二/三幕的精英与首领）
+//   · Monster3.png —— 12 只（第二/三幕的**普通怪**，见 M3 段注释）
 //
 // 高等级素材**分布在三幕**，不是只在第二/三幕：
 //   第一幕 3 张（the_guardian / lagavulin / sentry 三个位置）
@@ -13,16 +14,18 @@
 //
 // 边界框由像素分析得出（对 alpha>8 的前景做连通域，见技能 sprite-sheet-intake），
 // 不等宽不等高。
+// 三张表的具名框都导出（M1_BOX / M2_BOX / M3_BOX），验证器逐表核对「有没有漏用」。
 // ============================================================
 
 export const SHEET_SIZE = 2048;
 
-export type SheetKey = 'm1' | 'm2';
+export type SheetKey = 'm1' | 'm2' | 'm3';
 
 /** 每张表的文件名（组件拼 BASE_URL，验证器可用来核对文件存在） */
 export const SHEET_FILE: Record<SheetKey, string> = {
   m1: 'Monster.png',
   m2: 'Monster2.png',
+  m3: 'Monster3.png',
 };
 
 export interface SpriteRef {
@@ -58,7 +61,7 @@ export const FALLBACK_SPRITE: SpriteRef = { sheet: 'm1', box: [27, 1116, 474, 40
 //   the_guardian = 灰蓝机械装甲人形   lagavulin = 灰胖巨怪持杖
 //   sentry       = 紫色水晶星体       gremlin_nob = 红角巨怪持骨棒
 // ------------------------------------------------------------
-const M1: Record<string, [number, number, number, number]> = {
+export const M1_BOX: Record<string, [number, number, number, number]> = {
   slime_boss:    [47,   24,  553, 476],
   hexaghost:     [774,  24,  482, 476],
   the_guardian:  [1415, 24,  613, 476],
@@ -111,9 +114,9 @@ export const M2_BOX: Record<string, [number, number, number, number]> = {
 };
 
 /** Monster.png 的具名框 → SpriteRef（用于把某只怪的立绘借给别的怪） */
-const m1 = (key: keyof typeof M1): SpriteRef => ({
+const m1 = (key: keyof typeof M1_BOX): SpriteRef => ({
   sheet: 'm1',
-  box: [...M1[key]] as [number, number, number, number],
+  box: [...M1_BOX[key]] as [number, number, number, number],
 });
 
 /** Monster2 的具名框 → SpriteRef */
@@ -122,13 +125,56 @@ const m2 = (key: keyof typeof M2_BOX): SpriteRef => ({
   sheet: 'm2',
   box: [...M2_BOX[key]] as [number, number, number, number],
 });
+// ------------------------------------------------------------
+// Monster3.png 布局（4 列 × 3 行）
+//   行0: 食人花     白肉虫      亡灵法师    蓝绿甲虫
+//   行1: 岩石魔像   黑袍幽魂    野猪人      紫色眼球怪
+// ⚠️ 连通域分析的输出是**按 y 再按 x 排序**的，不是行优先阅读顺序 ——
+//    照「第 1 行第 1 个、第 2 个…」去对名字会整行错位（第一次就这么错过）。
+//    对名字时请按上表的 x 顺序核对，不要按输出编号。
+//    ✅ 定稿办法：跑 tools/sprite-contact-sheet.mjs 出一张**带 key 标签的裁切对照图**，
+//       逐格核对「名字 vs 画面」。纯文本断言（框在图内 / 不重叠 / 全部用上）在这件事上
+//       全是绿的 —— 名字配错坐标不会让任何一条失败。
+//   行2: 橙色火凤   绿色触手团  蓝白冰晶兽  金甲阿努比斯
+//
+// 这一批**专补第二/三幕的普通怪** —— 此前它们全部落邪教徒兜底，而一局里绝大多数
+// 战斗是普通战（精英/首领只占少数），所以这才是玩家最常看到的画面。
+// 坐标来自连通域分析（12 个框），非等宽等高。
+//
+// ⚠️ 立绘与原版是**视觉近似**，不是形状一一对应：原版怪物形象很具体
+//（排斥者是漂浮的单眼、自爆者是尖刺球），这批素材是通用奇幻怪，按「气质 / 体量」挑。
+// 匹配紧的标 ★★★，把握不大的标 ?（可以一行改掉）。
+// 剩下 5 只仍无素材，继续留在 ART_DEBT：
+//   神选者 chosen / 蛇蜥 snecko / 排斥者 repulsor / 自爆者 exploder / 巨口 the_maw
+// ------------------------------------------------------------
+export const M3_BOX: Record<string, [number, number, number, number]> = {
+  venusTrap:    [15,   54,   479, 623],   // 食人花（绿藤 + 大小嘴）
+  paleGrub:     [544,  85,   456, 570],   // 白肉虫（圆齿大嘴，从土里钻出）
+  necromancer:  [1030, 76,   461, 601],   // 亡灵法师（紫袍 + 灵魂火）
+  blueBeetle:   [1539, 177,  485, 500],   // 蓝绿甲虫（甲壳 + 橙眼）
+  stoneGolem:   [9,    737,  505, 569],   // 岩石魔像（石块人形 + 水晶）
+  wraith:       [528,  714,  495, 610],   // 黑袍幽魂（青绿鬼火）
+  boarBrute:    [1029, 737,  509, 596],   // 野猪人（紫皮 + 木棒 + 兽骨）
+  eyeHorror:    [1566, 721,  471, 584],   // 紫色眼球怪（触须 + 发光球）
+  firePhoenix:  [0,    1336, 528, 630],   // 橙色火凤
+  tentacleMass: [529,  1390, 501, 578],   // 绿色触手团（紫眼 + 大嘴）
+  frostBeast:   [1045, 1383, 504, 605],   // 蓝白冰晶兽
+  anubis:       [1577, 1370, 459, 624],   // 金甲阿努比斯（镰刀）
+};
+
+/** Monster3 的具名框 → SpriteRef */
+export const M3_KEYS = Object.keys(M3_BOX) as (keyof typeof M3_BOX)[];
+const m3 = (key: keyof typeof M3_BOX): SpriteRef => ({
+  sheet: 'm3',
+  box: [...M3_BOX[key]] as [number, number, number, number],
+});
 
 // ============================================================
 // 敌人 id → 立绘
 // ============================================================
 export const SPRITE_BOX: Record<string, SpriteRef> = {
   // ---- Monster.png：15 张按同名 id 直接挂上（第一幕普通怪 + 未参与对调的精英/首领）----
-  ...Object.fromEntries(Object.entries(M1).map(([id, box]) => [
+  ...Object.fromEntries(Object.entries(M1_BOX).map(([id, box]) => [
     id, { sheet: 'm1' as SheetKey, box } as SpriteRef,
   ])),
 
@@ -178,6 +224,22 @@ export const SPRITE_BOX: Record<string, SpriteRef> = {
   time_eater:      m2('treant'),         // 古老恒久的存在
   donu:            m1('sentry'),         // ★★ 几何水晶造物，两边同形
 
+  // ---- 第二/三幕普通怪（Monster3.png，专补此前落兜底的那批）----
+  // 第二幕
+  snake_plant:      m3('venusTrap'),     // ★★★ 有嘴的植物
+  mystic:           m3('necromancer'),   // ★★★ 长袍施法者
+  shelled_parasite: m3('blueBeetle'),    // ★★★ 带甲壳的寄生体
+  spheric_guardian: m3('stoneGolem'),    // ★★ 构装体（石人 + 水晶）
+  byrd:             m3('firePhoenix'),   // ★★★ 鸟
+  centurion:        m3('anubis'),        // ★★ 金甲持械的士兵
+  // 第三幕
+  spire_growth:     m3('paleGrub'),      // ?  从土里钻出的圆形大嘴（备选：巨口）
+  darkling:         m3('wraith'),        // ★★★ 幽魂
+  orb_walker:       m3('eyeHorror'),     // ★★★ 大眼球怪
+  spiker:           m3('boarBrute'),     // ?  蛮力近战（备选：巨口）
+  transient:        m3('frostBeast'),    // ?  只剩它最接近（冰晶兽）
+  writhing_mass:    m3('tentacleMass'),  // ★★★ 触手 + 眼
+
   // ---- 同伴 / 召唤物：复用召唤者的立绘，保持场上视觉一致 ----
   deca:            m1('sentry'),         // 多努的同伴（原版两者同形）
   bronze_orb:      m1('the_guardian'),   // 青铜自动机的召唤物（与其召唤者同图）
@@ -204,12 +266,10 @@ export const SPRITE_IDS: string[] = Object.keys(SPRITE_BOX);
  * 想让名单变短只有两条路：补专属素材，或像上面那样「借调」现有立绘。
  */
 export const ART_DEBT: string[] = [
-  // 第二幕普通怪
-  'byrd', 'chosen', 'shelled_parasite', 'spheric_guardian',
-  'snake_plant', 'snecko', 'centurion', 'mystic',
-  // 第三幕普通怪
-  'darkling', 'orb_walker', 'repulsor', 'exploder', 'spiker',
-  'the_maw', 'spire_growth', 'transient', 'writhing_mass',
+  // 第二幕：神选者（长袍信徒）与蛇蜥（蛇）没有对应素材
+  'chosen', 'snecko',
+  // 第三幕：排斥者（漂浮单眼）、自爆者（尖刺球）、巨口（大嘴）没有对应素材
+  'repulsor', 'exploder', 'the_maw',
 ];
 
 /** 取某个敌人的立绘（未配置则回退） */

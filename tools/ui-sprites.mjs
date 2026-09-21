@@ -128,7 +128,12 @@ try {
       const wantFile = spec.sheetFile[want.sheet];
       if (!got.bg.includes(wantFile)) fail(`${want.id} 的立绘应取自 ${wantFile}，实测 ${got.bg}`);
       if (got.cropW !== w || got.cropH !== h) fail(`${want.id} 裁切尺寸应为 ${w}×${h}，实测 ${got.cropW}×${got.cropH}`);
-      if (got.pos !== `-${x}px -${y}px`) fail(`${want.id} background-position 应为 -${x}px -${y}px，实测 ${got.pos}`);
+      // ⚠️ 按**数值**比，不要比字符串：CSS 会把 -0px 规范化成 0px，
+      //    而贴在画布左/上边缘的框（如 byrd 的 x=0）就会读出 "0px -1336px"。
+      const posNums = String(got.pos).match(/-?\d+/g)?.map(Number) ?? [];
+      if (posNums.length < 2 || posNums[0] !== -x || posNums[1] !== -y) {
+        fail(`${want.id} background-position 应为 -${x}px -${y}px，实测 ${got.pos}`);
+      }
       if (got.outW <= 0 || got.outH <= 0) fail(`${want.id} 占位尺寸为 0，立绘不可见`);
       if (got.filter !== want.filter) fail(`${want.id} 的色调应为「${want.filter}」，实测「${got.filter}」`);
       observed[want.id] = { outW: got.outW, filter: got.filter };

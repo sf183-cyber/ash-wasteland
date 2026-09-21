@@ -6,9 +6,10 @@ import type { EnemyDef } from '../types';
 // 数值来源：https://slaythespire.wiki.gg/wiki/（?action=raw 逐页核对）
 // HP 为主难度区间，hpRange 为 A7+/A8+/A9+ 区间。
 //
-// 说明：StS 里不少敌人靠专属 Power（Flying / Malleable / Slow / Life Link /
-// Curiosity / Minion …）工作，本实现尚未建这些 buff 管线，
-// 因此相关招式以「近似效果 + 战斗日志标注」处理（不静默）。
+// 说明：StS 里不少敌人靠专属 Power 工作 —— Malleable / Life Link / Curiosity /
+// Minion / Time Warp / Intangible 这些管线**都已建**（见 data/buffInfo.ts 与
+// engine/combat/buffs.ts）。目前仍未实现的只有「鸟」的 Flying（受攻击伤害减半、
+// 一回合内打够次数才落地）。
 // 注意：数据里任何 custom 都必须在 engine/combat/enemies.ts 的 applyEnemyMoveCustom
 // 里有对应分支，否则会落到 default 分支打出 [未实现] 提示。
 // ============================================================
@@ -598,7 +599,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
   // Act 3 — 普通敌人
   // ============================================================
 
-  // 暗灵 — 48-56（A9+ 50-59）。生命链接/重生未实现（死亡即移除）。
+  // 暗灵 — 48-56（A9+ 50-59）。生命链接已实现（见下方 startBuffs，
+  // 同类还有存活时死亡不消失，2 个己方回合后以 50% 生命复活）。
   {
     id: 'darkling',
     name: '暗灵',
@@ -902,7 +904,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 复仇女神 — 185（A9+ 200）。隔回合无形（未实现）。
+  // 复仇女神 — 185（A9+ 200）。隔回合无形已实现：
+  // 从第 2 个己方回合起每两回合叠 1 层（engine/combat/enemies.ts 的 NEMESIS_INTANGIBLE_START）。
   {
     id: 'nemesis',
     name: '复仇女神',
@@ -1059,7 +1062,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     ],
   },
 
-  // 时间吞噬者 — 456（A9+ 480）。时空扭曲（每 12 张牌结束你的回合）未实现。
+  // 时间吞噬者 — 456（A9+ 480）。时空扭曲已实现：
+  // 打出 12 张牌强制结束你的回合并给它 +2 力量（TIME_WARP_TRIGGER / TIME_WARP_STRENGTH）。
   {
     id: 'time_eater',
     name: '时间吞噬者',

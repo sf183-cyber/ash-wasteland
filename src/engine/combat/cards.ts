@@ -19,7 +19,7 @@ import {
 import { channelOrb, evokeRightmostOrb, increaseMaxOrbs } from './orbs';
 import { enterStance, getStanceDamageMultiplier, addMantra } from './stances';
 import { getCard, getCardsForCharacter, getColorlessRewardPool, ALL_CARDS } from '../../data/cards';
-import { sweepDeadEnemies, reflectEnemyThorns, resolveReactiveEnemies, TIME_WARP_TRIGGER, TIME_WARP_STRENGTH } from './enemies';
+import { sweepDeadEnemies, reflectEnemyThorns, resolveAttackReactions, TIME_WARP_TRIGGER, TIME_WARP_STRENGTH } from './enemies';
 import {
   dispatchOnPlayCardRelics, dispatchOnKillRelics, dispatchOnDiscardRelics,
   hasRelic, getRelicCounter, setRelicCounter,
@@ -379,7 +379,7 @@ export function playCard(
           const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, t, {
             strengthMultiplier: effects.strengthMultiplier,
           });
-          const result = dealDamageToEnemy(t, dmg);
+          const result = dealDamageToEnemy(t, dmg, { attack: card.type === 'attack' });
           newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
           log.push({ text: enemyHitText(card.name, t.def.name, result), type: 'damage' });
           if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
@@ -397,7 +397,7 @@ export function playCard(
         const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, t, {
           strengthMultiplier: effects.strengthMultiplier,
         });
-        const result = dealDamageToEnemy({ ...t }, dmg);
+        const result = dealDamageToEnemy({ ...t }, dmg, { attack: card.type === 'attack' });
         newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
         log.push({ text: enemyHitText(card.name, t.def.name, result), type: 'damage' });
         if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
@@ -415,7 +415,7 @@ export function playCard(
         const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, cur, {
           strengthMultiplier: effects.strengthMultiplier,
         });
-        const result = dealDamageToEnemy({ ...cur }, dmg);
+        const result = dealDamageToEnemy({ ...cur }, dmg, { attack: card.type === 'attack' });
         newState.enemies = newState.enemies.map(e => e.uid === cur.uid ? result.enemy : e);
         log.push({ text: enemyHitText(card.name, cur.def.name, result), type: 'damage' });
         if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
@@ -448,7 +448,7 @@ export function playCard(
       const alive = newState.enemies.filter(e => !e.isDead);
       if (alive.length > 0) {
         const t = alive[Math.floor(rng.next() * alive.length)];
-        const result = dealDamageToEnemy({ ...t }, juggernaut);
+        const result = dealDamageToEnemy({ ...t }, juggernaut, { attack: false });
         newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
         log.push({ text: `重装：${t.def.name} 受 ${juggernaut} 点伤害`, type: 'damage' });
       }
@@ -526,7 +526,7 @@ export function playCard(
     const sadistic = getBuff(newState.playerBuffs, 'sadistic_nature');
     if (sadistic > 0) {
       for (const t of landedOn) {
-        const r = dealDamageToEnemy({ ...t }, sadistic);
+        const r = dealDamageToEnemy({ ...t }, sadistic, { attack: false });
         newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? r.enemy : e));
         log.push({ text: `施虐本性：${t.def.name} 受 ${sadistic} 点伤害`, type: 'damage' });
       }
@@ -749,7 +749,7 @@ export function playCard(
   const panache = getBuff(newState.playerBuffs, 'panache');
   if (panache > 0 && newState.cardsPlayedThisTurn % 5 === 0) {
     for (const t of newState.enemies.filter(e => !e.isDead && e.currentHp > 0)) {
-      const r = dealDamageToEnemy({ ...t }, panache);
+      const r = dealDamageToEnemy({ ...t }, panache, { attack: false });
       newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? r.enemy : e));
     }
     log.push({ text: `华彩：全体敌人受 ${panache} 点伤害`, type: 'damage' });
@@ -759,7 +759,7 @@ export function playCard(
   const cuts = getBuff(newState.playerBuffs, 'thousand_cuts');
   if (cuts > 0) {
     for (const t of newState.enemies.filter(e => !e.isDead && e.currentHp > 0)) {
-      const r = dealDamageToEnemy({ ...t }, cuts);
+      const r = dealDamageToEnemy({ ...t }, cuts, { attack: false });
       newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? r.enemy : e));
     }
     log.push({ text: `千刀万剐：全体敌人受 ${cuts} 点伤害`, type: 'damage' });
@@ -814,7 +814,7 @@ export function playCard(
   newState = cleanupDeadEnemies(newState, log);
 
   // 反应（蠕动团）：本张牌对它造成过攻击伤害 → 重掷意图
-  newState = resolveReactiveEnemies(newState, rng);
+  newState = resolveAttackReactions(newState, rng);
 
   newState.combatLog = [...newState.combatLog, ...log].slice(-50); // 限制日志长度
   return newState;
@@ -916,7 +916,7 @@ export function drawCards(state: CombatState, count: number, log: LogEntry[], rn
         const fb = getBuff(newState.playerBuffs, 'fire_breathing');
         if (fb > 0) {
           for (const t of newState.enemies.filter(e => !e.isDead && e.currentHp > 0)) {
-            const dealt = dealDamageToEnemy({ ...t }, fb);
+            const dealt = dealDamageToEnemy({ ...t }, fb, { attack: false });
             newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? dealt.enemy : e));
           }
           log.push({ text: `火焰吐息：全体敌人受 ${fb} 点伤害`, type: 'damage' });
@@ -1201,7 +1201,7 @@ function applyCustomEffects(
         const base = newState.drawPile.length;
         const stanceMult = getStanceDamageMultiplier(newState.stance, 'player');
         const dmg = calcPlayerAttackDamage(Math.floor(base * stanceMult), newState.playerBuffs, t);
-        const result = dealDamageToEnemy({ ...t }, dmg);
+        const result = dealDamageToEnemy({ ...t }, dmg, { attack: card.type === 'attack' });
         newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? result.enemy : e));
         log.push({ text: `${enemyHitText('思维爆破', t.def.name, result)}（抽牌堆 ${base} 张）`, type: 'damage' });
       }
@@ -1516,7 +1516,7 @@ function applyCustomEffects(
         const stanceMult = getStanceDamageMultiplier(newState.stance, 'player');
         for (const t of newState.enemies.filter(e => !e.isDead && e.currentHp > 0)) {
           const dmg = calcPlayerAttackDamage(Math.floor(base * stanceMult), newState.playerBuffs, t);
-          const result = dealDamageToEnemy({ ...t }, dmg);
+          const result = dealDamageToEnemy({ ...t }, dmg, { attack: card.type === 'attack' });
           newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? result.enemy : e));
           log.push({ text: enemyHitText('暴风雪', t.def.name, result), type: 'damage' });
         }
@@ -1864,7 +1864,7 @@ function applyCustomEffects(
       const slamDmg = newState.playerBlock;
       if (target) {
         const dmg = calcPlayerAttackDamage(slamDmg, newState.playerBuffs, target);
-        const result = dealDamageToEnemy({ ...target }, dmg);
+        const result = dealDamageToEnemy({ ...target }, dmg, { attack: true });
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
         log.push({ text: enemyHitText(card.name, target.def.name, result), type: 'damage' });
       }
@@ -1879,7 +1879,7 @@ function applyCustomEffects(
         const baseDmg = Math.floor(whirlwindDmg * stanceMult);
         for (const t of newState.enemies.filter(e => !e.isDead)) {
           const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, t);
-          const result = dealDamageToEnemy({ ...t }, dmg);
+          const result = dealDamageToEnemy({ ...t }, dmg, { attack: card.type === 'attack' });
           newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
           log.push({ text: enemyHitText(card.name, t.def.name, result), type: 'damage' });
         }
@@ -2092,7 +2092,7 @@ function cleanupDeadEnemies(state: CombatState, log: LogEntry[]): CombatState {
       const dmg = d.maxHp;
       const others = newState.enemies.filter(e => e.uid !== d.uid && !e.isDead && e.currentHp > 0);
       for (const o of others) {
-        const result = dealDamageToEnemy({ ...o }, dmg);
+        const result = dealDamageToEnemy({ ...o }, dmg, { attack: false });
         newState.enemies = newState.enemies.map(e => e.uid === o.uid ? result.enemy : e);
       }
       log.push({ text: `尸体爆炸：${d.def.name} 最大生命 ${dmg} 伤害`, type: 'damage' });

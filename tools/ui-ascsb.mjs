@@ -155,6 +155,52 @@ try {
       + `；面板全文：${JSON.stringify(logLines.slice(0, 220))}`);
   }
 
+  // ---- 4. 鸟的飞行：徽章层数 + 被打落后意图变「眩晕」 ----
+  console.log('\n=== 鸟的飞行（徽章 + 落地意图）===');
+  for (const [asc, want] of [[0, '3'], [17, '4']]) {
+    const stacks = await buffStacksFor('byrd', asc);
+    await page.waitForTimeout(700);
+    const badges = await readBadges();
+    const stateOk = stacks.includes(`flying=${want}`);
+    const domOk = badges.includes(want);
+    const line = `鸟 A${asc}：引擎 ${stacks.join(',')} ／ 徽章 [${badges.join(',')}]`;
+    if (stateOk && domOk) ok(`${line} → 飞行 ${want}`);
+    else fail(`${line} → 期望飞行 ${want}`);
+  }
+  {
+    // 打 3 次把飞行打落，页面上的意图徽章应变成「眩晕」，飞行徽章应消失
+    const dropped = await page.evaluate(async ({ src }) => {
+      const G = window.__game;
+      const { RNG } = await import(`${src}/rng.ts`);
+      const { createEnemy, resolveAttackReactions } = await import(`${src}/engine/combat/enemies.ts`);
+      const { initCombat } = await import(`${src}/engine/combat/index.ts`);
+      const { getEnemy } = await import(`${src}/data/enemies.ts`);
+      const { dealDamageToEnemy } = await import(`${src}/engine/combat/damage.ts`);
+      const rng = new RNG(20260921);
+      let c = initCombat(G.getState().player, [createEnemy(getEnemy('byrd'), 0, rng)], rng, 0);
+      c = { ...c, enemies: c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })) };
+      for (let i = 0; i < 3; i++) {
+        const r = dealDamageToEnemy({ ...c.enemies[0] }, 4, { attack: true });
+        c = { ...c, enemies: c.enemies.map(e => (e.uid === c.enemies[0].uid ? r.enemy : e)) };
+      }
+      c = resolveAttackReactions(c, rng);
+      G.setState({ combat: c, phase: 'combat' });
+      return {
+        flying: c.enemies[0].buffs.filter(b => b.id === 'flying').length,
+        nextMove: c.enemies[0].nextMoveId,
+        intentType: c.enemies[0].intent.type,
+      };
+    }, { src: SRC });
+    await page.waitForTimeout(700);
+    const badges = await readBadges();
+    await page.screenshot({ path: path.join(shotDir, 'ascsb-byrd-grounded.png') });
+    const okAll = dropped.flying === 0 && dropped.nextMove === 'stunned'
+      && dropped.intentType === 'stun' && !badges.includes('3');
+    const line = `打 3 次后：飞行 buff ${dropped.flying} 个 ／ nextMove=${dropped.nextMove} ／ 意图=${dropped.intentType} ／ 剩余徽章 [${badges.join(',')}]`;
+    if (okAll) ok(`${line} → 落地，页面意图已变「眩晕」且飞行徽章消失`);
+    else fail(`${line} → 期望落地（无飞行 buff、nextMove=stunned）`);
+  }
+
   if (errors.length > 0) fail(`页面错误：${errors.slice(0, 5).join(' | ')}`);
   else ok('无页面错误');
 

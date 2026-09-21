@@ -25,11 +25,11 @@ import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard,
 import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy, enemyHitText } from '../src/engine/combat/damage';
 import { tickEnemyBuffsTurnStart, getBuff } from '../src/engine/combat/buffs';
 import {
-  pickNextMove, setIntentFromNextMove, executeEnemyTurn, resolveReactiveEnemies,
+  pickNextMove, setIntentFromNextMove, executeEnemyTurn, resolveAttackReactions,
   GREMLIN_KINDS, GREMLIN_MAX_ON_FIELD, TIME_WARP_TRIGGER, TIME_WARP_STRENGTH,
   LIFE_LINK_REVIVE_TURNS, sweepDeadEnemies,
 } from '../src/engine/combat/enemies';
-import { finishEnemyTurn } from '../src/engine/combat/state';
+import { finishEnemyTurn, prepareEnemyTurn } from '../src/engine/combat/state';
 import { generateEncounter } from '../src/engine/combat/encounter';
 import type { Encounter, EncounterSlot } from '../src/data/encounters';
 import { getAscensionMods, scaleEventPenalty } from '../src/engine/ascension';
@@ -2548,7 +2548,7 @@ function checkEnemyBlockLifecycle() {
 
     const hpBefore = e0.currentHp;
     // 直接走伤害入口：7 伤先被 3 层柔韧提供的 3 点格挡吃掉 3，穿血 4
-    const r1 = dealDamageToEnemy(e0, 7);
+    const r1 = dealDamageToEnemy(e0, 7, { attack: true });
     const lost1 = hpBefore - r1.enemy.currentHp;
     const mal1 = r1.enemy.buffs.find(b => b.id === 'malleable')?.amount ?? 0;
     if (lost1 !== 4) {
@@ -2560,7 +2560,7 @@ function checkEnemyBlockLifecycle() {
     checks += 2;
 
     // 第二次受击：只剩 2 层 → 7 伤穿 5
-    const r2 = dealDamageToEnemy(r1.enemy, 7);
+    const r2 = dealDamageToEnemy(r1.enemy, 7, { attack: true });
     const lost2 = r1.enemy.currentHp - r2.enemy.currentHp;
     if (lost2 !== 5) {
       fail(area, `柔韧第 2 次应把 7 伤削到 5（2 层格挡），实测掉 ${lost2} 血`);
@@ -3161,15 +3161,15 @@ function checkNewMonsters() {
     }
     checks++;
 
-    const hit = dealDamageToEnemy(st.enemies[0], 10);
+    const hit = dealDamageToEnemy(st.enemies[0], 10, { attack: true });
     if (hit.enemy.aiState?.reactiveHit !== true) {
       fail(area, '蠕动团受攻击伤害后应留下 reactiveHit 标记');
     }
     checks++;
-    const resolved = resolveReactiveEnemies({ ...st, enemies: [hit.enemy] }, rng);
+    const resolved = resolveAttackReactions({ ...st, enemies: [hit.enemy] }, rng);
     const eAfter = resolved.enemies[0];
     if (eAfter.aiState?.reactiveHit === true) {
-      fail(area, 'resolveReactiveEnemies 应清除 reactiveHit 标记（否则会反复重掷）');
+      fail(area, 'resolveAttackReactions 应清除 reactiveHit 标记（否则会反复重掷）');
     }
     if (!eAfter.nextMoveId || !eAfter.intent) {
       fail(area, '反应重掷后该敌人应有合法的 nextMoveId 与 intent');
@@ -3603,12 +3603,11 @@ function checkBossMechanics() {
     c = actTurn(c);
     c = finishEnemyTurn(c, rng);                       // 它第 1 回合结束 → 获得 1 层
     const atTurn2 = getBuff(c.enemies[0].buffs, 'intangible');
-    // ⚠️ 用「实际掉血」判定，**不要**用 dealDamageToEnemy 返回的 dealt 字段：
-    //    那个字段目前返回的是**原始伤害**（函数末尾 `dealt: rawDamage`），不是实伤，
-    //    因此格挡/无形都不会体现出来（属既有问题，已单独记录）。
+    // 用「实际掉血」判定。dealt 现在已经是实伤（见 damage.ts 的记录），
+    // 但这里刻意用血量差 —— 它是更强的口径（不依赖 dealt 的字段定义）。
     const hpBeforeProbe = c.enemies[0].currentHp;
     const dmgAtTurn2 = hpBeforeProbe
-      - dealDamageToEnemy({ ...c.enemies[0] }, 50).enemy.currentHp;
+      - dealDamageToEnemy({ ...c.enemies[0] }, 50, { attack: true }).enemy.currentHp;
 
     c = actTurn(c);
     c = finishEnemyTurn(c, rng);                       // 第 2 回合结束 → 衰减掉
@@ -4205,8 +4204,9 @@ function checkStartBuffAscension() {
   //   · writhing_mass     Malleable 4 / Reactive（无 Asc）
   //   · darkling          Life Link（能力标记，没有层数可升）
   //   · time_eater        Time Warp（计数型，开局 0 层，阈值另有 wiki 值）
+  //   · sentry            Artifact 1（wiki infobox 无 Asc）
   const FLAT_ON_ASC = new Set([
-    'shelled_parasite', 'spheric_guardian', 'snake_plant', 'bronze_automaton',
+    'shelled_parasite', 'spheric_guardian', 'snake_plant', 'bronze_automaton', 'sentry',
     'writhing_mass', 'darkling', 'time_eater',
   ]);
 
@@ -4288,32 +4288,32 @@ function checkDamageReporting() {
     const base = { ...fresh('cultist'), currentHp: 100, maxHp: 100, block: 0 };
 
     // 20 点打在 5 格挡上 → 掉血 15、被挡 5
-    const r1 = dealDamageToEnemy({ ...base, block: 5 }, 20);
+    const r1 = dealDamageToEnemy({ ...base, block: 5 }, 20, { attack: true });
     if (r1.dealt !== 15) { fail(area, `20 打 5 格挡：dealt 应 15，实测 ${r1.dealt}`); ok = false; }
     if (r1.blocked !== 5) { fail(area, `20 打 5 格挡：blocked 应 5，实测 ${r1.blocked}`); ok = false; }
     if (r1.raw !== 20) { fail(area, `20 打 5 格挡：raw 应 20，实测 ${r1.raw}`); ok = false; }
     if (100 - r1.enemy.currentHp !== 15) { fail(area, `20 打 5 格挡：实际掉血应 15，实测 ${100 - r1.enemy.currentHp}`); ok = false; }
 
     // 20 点打在 30 格挡上 → 完全挡下，dealt 必须是 0（旧实现虚报 20）
-    const r2 = dealDamageToEnemy({ ...base, block: 30 }, 20);
+    const r2 = dealDamageToEnemy({ ...base, block: 30 }, 20, { attack: true });
     if (r2.dealt !== 0) { fail(area, `20 打 30 格挡：dealt 应 0，实测 ${r2.dealt}（旧实现虚报 20）`); ok = false; }
     if (r2.blocked !== 20) { fail(area, `20 打 30 格挡：blocked 应 20，实测 ${r2.blocked}`); ok = false; }
     if (r2.enemy.currentHp !== 100) { fail(area, `完全格挡后不该掉血，实测 ${r2.enemy.currentHp}`); ok = false; }
 
     // 无形：50 点降为 1（旧实现照报 50）
-    const r3 = dealDamageToEnemy({ ...base, buffs: applyBuff([], 'intangible', 1) }, 50);
+    const r3 = dealDamageToEnemy({ ...base, buffs: applyBuff([], 'intangible', 1) }, 50, { attack: true });
     if (r3.dealt !== 1) { fail(area, `无形下 50 应只得 1，实测 ${r3.dealt}（旧实现虚报 50）`); ok = false; }
     if (r3.blocked !== 0) { fail(area, `无形下不应有格挡吸收，实测 ${r3.blocked}`); ok = false; }
     if (100 - r3.enemy.currentHp !== 1) { fail(area, `无形下实际掉血应 1，实测 ${100 - r3.enemy.currentHp}`); ok = false; }
 
     // 穿透格挡（bypassBlock）：不受格挡影响
-    const r4 = dealDamageToEnemy({ ...base, block: 30 }, 12, { bypassBlock: true });
+    const r4 = dealDamageToEnemy({ ...base, block: 30 }, 12, { attack: true, bypassBlock: true });
     if (r4.dealt !== 12 || r4.blocked !== 0) {
       fail(area, `bypassBlock 下应原样打 12，实测 dealt=${r4.dealt} blocked=${r4.blocked}`); ok = false;
     }
 
     // 已死亡的敌人：三个字段都归零/原值，不产生副作用
-    const r5 = dealDamageToEnemy({ ...base, isDead: true }, 7);
+    const r5 = dealDamageToEnemy({ ...base, isDead: true }, 7, { attack: true });
     if (r5.dealt !== 0 || r5.blocked !== 0 || r5.raw !== 7 || r5.killed) {
       fail(area, `已死亡敌人应返回 dealt=0/blocked=0/raw=7/killed=false，实测 ${JSON.stringify({ d: r5.dealt, b: r5.blocked, r: r5.raw, k: r5.killed })}`);
       ok = false;
@@ -4404,6 +4404,318 @@ function checkDamageReporting() {
   }
 }
 
+// ============================================================
+// 敌人小数值修正：暗灵·啃咬的开局随机伤害 / 哨兵的工件与电击张数
+// ============================================================
+//   · 暗灵 Nip   wiki: "Deals N damage. N = Number between (7-11;{{Asc|2|9-13}}),
+//                      chosen at the start of combat."  → 开局抽一次、整场不变
+//   · 暗灵 Chomp wiki: "Deals (8×2;{{Asc|2|9×2}}) damage."
+//   · 哨兵       wiki: Powers = Artifact 1；Bolt "Adds (2;{{Asc|18|3}}) Dazed"
+function checkMinorEnemyValues() {
+  const area = '敌人小数值';
+
+  const mkEnemy = (defId: string, asc: number, seed = 7) =>
+    createEnemy(getEnemy(defId)!, asc, new RNG(seed));
+
+  /** 在指定飞升下强制某敌人使用某招，返回对玩家造成的伤害 */
+  const runMove = (defId: string, asc: number, moveId: string, seed = 7) => {
+    const rng = new RNG(seed);
+    let c: CombatState = initCombat(makePlayer('ironclad'), [createEnemy(getEnemy(defId)!, asc, rng)], rng, asc);
+    c = {
+      ...c, playerBlock: 0, playerHp: c.playerMaxHp,
+      enemies: c.enemies.map(e => setIntentFromNextMove({ ...e, nextMoveId: moveId })),
+    };
+    const before = c.playerHp;
+    const out = executeOneEnemyAction(c, c.enemies[0].uid, rng);
+    return { dmg: before - out.playerHp, intent: c.enemies[0].intent, out, enemy: c.enemies[0] };
+  };
+
+  // ---- 1. 暗灵的啃咬：开局在 [7,11] / A2+ [9,13] 内抽一次 ----
+  //  既断言**范围**（wiki 字面量），也断言**真的随机**（不能所有种子都是同一个值）
+  {
+    const cases: [number, string, number, number][] = [
+      [0, 'A0', 7, 11],
+      [1, 'A1', 7, 11],
+      [2, 'A2', 9, 13],
+      [16, 'A16', 9, 13],
+      [17, 'A17', 9, 13],
+      [20, 'A20', 9, 13],
+    ];
+    checks++;
+    let ok = true;
+    const lines: string[] = [];
+    for (const [asc, label, lo, hi] of cases) {
+      const vals: number[] = [];
+      for (let s = 0; s < 40; s++) {
+        const v = createEnemy(getEnemy('darkling')!, asc, new RNG(1000 + s)).rolledDamage?.nip;
+        if (typeof v !== 'number') { fail(area, `暗灵 A${asc} 没有开局随机伤害（rolledDamage.nip 缺失）`); ok = false; break; }
+        vals.push(v);
+      }
+      if (vals.length < 40) continue;
+      const gotLo = Math.min(...vals), gotHi = Math.max(...vals);
+      const distinct = new Set(vals).size;
+      if (gotLo < lo || gotHi > hi) {
+        fail(area, `暗灵·啃咬 ${label} 实测范围 ${gotLo}-${gotHi}，超出 wiki 的 ${lo}-${hi}`); ok = false;
+      }
+      if (distinct < 4) {
+        fail(area, `暗灵·啃咬 ${label} 40 场只出现 ${distinct} 个不同取值 —— 看着不像「开局随机」`); ok = false;
+      }
+      lines.push(`${label} ${gotLo}-${gotHi}`);
+    }
+    if (ok) console.log(`  [${area}] 暗灵·啃咬开局随机：${lines.join('、')}（40 场采样）`);
+
+    // 意图数值必须等于实际伤害（否则玩家看到的数字是错的）
+    checks++;
+    const r = runMove('darkling', 2, 'nip');
+    const rolled = r.enemy.rolledDamage?.nip;
+    if (rolled !== r.intent.damage || r.intent.damage !== r.dmg) {
+      fail(area, `暗灵·啃咬的「开局值 / 意图数值 / 实际伤害」不一致：${rolled} / ${r.intent.damage} / ${r.dmg}`);
+    } else {
+      console.log(`  [${area}] 暗灵·啃咬三者一致（开局抽 ${rolled} → 意图显示 ${r.intent.damage} → 实际打 ${r.dmg}）`);
+    }
+    void mkEnemy;
+  }
+
+  // ---- 2. 暗灵的撕咬：A0 8×2 → A2+ 9×2 ----
+  {
+    const cases: [number, number][] = [[0, 16], [1, 16], [2, 18], [20, 18]];
+    checks++;
+    const bad: string[] = [];
+    for (const [asc, want] of cases) {
+      const r = runMove('darkling', asc, 'chomp');
+      if (r.dmg !== want) bad.push(`A${asc} 应为 ${want}，实测 ${r.dmg}`);
+    }
+    if (bad.length > 0) fail(area, `暗灵·撕咬升档不符：${bad.join('；')}`);
+    else console.log(`  [${area}] 暗灵·撕咬 16（A0/A1）→ 18（A2+，wiki 8×2 → 9×2）`);
+  }
+
+  // ---- 3. 哨兵：开局 Artifact 1 ----
+  {
+    const cases: [number, string][] = [[0, 'A0'], [17, 'A17'], [20, 'A20']];
+    checks++;
+    const bad: string[] = [];
+    for (const [asc, label] of cases) {
+      const amt = getBuff(mkEnemy('sentry', asc).buffs, 'artifact');
+      if (amt !== 1) bad.push(`${label} 实测 ${amt}`);
+    }
+    if (bad.length > 0) fail(area, `哨兵应开局自带 Artifact 1（wiki infobox），${bad.join('、')}`);
+    else console.log(`  [${area}] 哨兵开局自带 Artifact 1（A0 与高飞升都是 1，wiki 无升档）`);
+  }
+
+  // ---- 4. 哨兵的电击：2 张茫然 → A18+ 3 张 ----
+  {
+    const cases: [number, number][] = [[0, 2], [3, 2], [17, 2], [18, 3], [20, 3]];
+    checks++;
+    const bad: string[] = [];
+    for (const [asc, want] of cases) {
+      const n = runMove('sentry', asc, 'bolt').out.discardPile.filter(c => c.id === 'dazed').length;
+      if (n !== want) bad.push(`A${asc} 应为 ${want}，实测 ${n}`);
+    }
+    if (bad.length > 0) fail(area, `哨兵·电击洗入的茫然张数不符：${bad.join('；')}`);
+    else console.log(`  [${area}] 哨兵·电击 2 张茫然（A0–A17）→ 3 张（A18+，wiki {{Asc|18|3}}）`);
+  }
+}
+
+// ============================================================
+// 鸟的 Flying：攻击伤害减半 + 一回合内被打够次数就落地
+// ============================================================
+//  wiki Byrd：Powers = Flying 3（{{Asc|17|4}}）
+//   Flying = "Takes 50% less attack damage. Cancelled if dealt attack damage X times in one
+//             turn. Resets charges at the start of next turn if not fully removed."
+//   间接伤害不减半也不计数（"Indirect damage bypasses Flying… Orbs, Poison…"）
+//   落地序列 = Stunned（替换当时意图）→ Headbutt → Go Airborne
+function checkByrdFlying() {
+  const area = '鸟的飞行';
+
+  const mkByrd = (asc: number, seed = 5) => {
+    const rng = new RNG(seed);
+    const c = initCombat(makePlayer('ironclad'), [createEnemy(getEnemy('byrd')!, asc, rng)], rng, asc);
+    return { c, rng, uid: c.enemies[0].uid };
+  };
+  const flyingOf = (c: CombatState) => getBuff(c.enemies[0].buffs, 'flying');
+  /** 打一次，把结果写回 state */
+  const hit = (c: CombatState, dmg: number, attack = true) => {
+    const r = dealDamageToEnemy({ ...c.enemies[0] }, dmg, { attack });
+    return { c: { ...c, enemies: c.enemies.map(e => (e.uid === c.enemies[0].uid ? r.enemy : e)) }, lost: c.enemies[0].currentHp - r.enemy.currentHp };
+  };
+
+  // ---- 1. 开局飞行层数：3（A17+ 为 4）----
+  {
+    const cases: [number, number][] = [[0, 3], [2, 3], [16, 3], [17, 4], [20, 4]];
+    checks++;
+    const bad: string[] = [];
+    for (const [asc, want] of cases) {
+      const got = flyingOf(mkByrd(asc).c);
+      if (got !== want) bad.push(`A${asc} 应为 ${want}，实测 ${got}`);
+    }
+    if (bad.length > 0) fail(area, `鸟的开局飞行层数不符（wiki Flying 3 / A17+ 4）：${bad.join('；')}`);
+    else console.log(`  [${area}] 开局飞行 3 层（A0–A16）→ 4 层（A17+）`);
+  }
+
+  // ---- 2. 攻击伤害减半、扣层；间接伤害不减半、不扣层 ----
+  {
+    checks++;
+    let ok = true;
+    const base = mkByrd(0);
+    let c = { ...base.c, enemies: base.c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })) };
+
+    const a = hit(c, 10, true);
+    if (a.lost !== 5) { fail(area, `攻击 10 点打在飞行上应只掉 5，实测 ${a.lost}`); ok = false; }
+    if (flyingOf(a.c) !== 2) { fail(area, `攻击后飞行应变 2 层，实测 ${flyingOf(a.c)}`); ok = false; }
+
+    const i2 = hit(c, 10, false);
+    if (i2.lost !== 10) { fail(area, `间接伤害 10 点不应被减半，实测掉 ${i2.lost}`); ok = false; }
+    if (flyingOf(i2.c) !== 3) { fail(area, `间接伤害不应扣飞行层数，实测 ${flyingOf(i2.c)}`); ok = false; }
+
+    // 3 点攻击 → floor(3×0.5)=1（与原版一致：减半向下取整）
+    const small = hit(c, 3, true);
+    if (small.lost !== 1) { fail(area, `攻击 3 点应减半为 1，实测 ${small.lost}`); ok = false; }
+
+    if (ok) console.log(`  [${area}] 攻击 10→5 且扣 1 层；间接 10→10 且不扣层；攻击 3→1（减半向下取整）`);
+  }
+
+  // ---- 3. 打够次数就落地：意图立刻变「眩晕」 ----
+  {
+    checks++;
+    let ok = true;
+    const base = mkByrd(0);
+    let c = { ...base.c, enemies: base.c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })) };
+
+    for (let i = 0; i < 3; i++) c = hit(c, 4, true).c;
+    if (flyingOf(c) !== 0) { fail(area, `被打 3 次后飞行应被移除（不是留 0 层），实测 ${flyingOf(c)}`); ok = false; }
+    if (c.enemies[0].buffs.some(b => b.id === 'flying')) { fail(area, '飞行层数扣光后 buff 条目本身也应消失'); ok = false; }
+    if (c.enemies[0].aiState?.flyingLost !== true) { fail(area, '落地时应留下 flyingLost 标记供结算收尾'); ok = false; }
+
+    c = resolveAttackReactions(c, base.rng);
+    if (c.enemies[0].nextMoveId !== 'stunned' || c.enemies[0].intent.type !== 'stun') {
+      fail(area, `落地后意图应立刻变成「眩晕」，实测 ${c.enemies[0].nextMoveId}/${c.enemies[0].intent.type}`); ok = false;
+    }
+    if (c.enemies[0].aiState?.flyingLost !== false) { fail(area, 'flyingLost 标记已被消费，应清掉'); ok = false; }
+
+    // A17+ 是 4 层，打 3 次不该落地
+    const b17 = mkByrd(17);
+    let c17 = { ...b17.c, enemies: b17.c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })) };
+    for (let i = 0; i < 3; i++) c17 = hit(c17, 4, true).c;
+    if (flyingOf(c17) !== 1) { fail(area, `A17 的鸟有 4 层飞行，被打 3 次应剩 1 层，实测 ${flyingOf(c17)}`); ok = false; }
+
+    if (ok) console.log(`  [${area}] 3 次攻击后落地（buff 被移除 + 标记），意图立刻变「眩晕」；A17 需 4 次`);
+  }
+
+  // ---- 4. 地面三步：眩晕 → 头槌 → 起飞 ----
+  {
+    checks++;
+    let ok = true;
+    const base = mkByrd(0);
+    let c = { ...base.c, enemies: base.c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })), playerHp: 999, playerMaxHp: 999 };
+    for (let i = 0; i < 3; i++) c = hit(c, 4, true).c;
+    c = resolveAttackReactions(c, base.rng);
+
+    const step = () => {
+      const before = c.playerHp;
+      c = executeOneEnemyAction(c, c.enemies[0].uid, base.rng);
+      c = finishEnemyTurn(c, base.rng);
+      return before - c.playerHp;
+    };
+
+    const d1 = step();
+    if (d1 !== 0) { fail(area, `地面第一步「眩晕」不该造成伤害，实测 ${d1}`); ok = false; }
+    if (c.enemies[0].nextMoveId !== 'headbutt') { fail(area, `眩晕之后应接「头槌」，实测 ${c.enemies[0].nextMoveId}`); ok = false; }
+
+    const d2 = step();
+    if (d2 !== 3) { fail(area, `「头槌」应造成 3 点伤害（wiki: Deals 3 damage），实测 ${d2}`); ok = false; }
+    if (c.enemies[0].nextMoveId !== 'go_airborne') { fail(area, `头槌之后应接「起飞」，实测 ${c.enemies[0].nextMoveId}`); ok = false; }
+
+    const d3 = step();
+    if (d3 !== 0) { fail(area, `「起飞」不该造成伤害，实测 ${d3}`); ok = false; }
+    if (flyingOf(c) !== 3) { fail(area, `起飞后应恢复 3 层飞行，实测 ${flyingOf(c)}`); ok = false; }
+    if (['stunned', 'headbutt', 'go_airborne'].includes(c.enemies[0].nextMoveId ?? '')) {
+      fail(area, `起飞后应回到飞行招式池，实测 ${c.enemies[0].nextMoveId}`); ok = false;
+    }
+
+    if (ok) console.log(`  [${area}] 地面序列：眩晕(0 伤) → 头槌(3 伤) → 起飞(恢复 3 层飞行) → 回到飞行池`);
+  }
+
+  // ---- 5. 充能没被扣光时，自己回合开始回满 ----
+  {
+    checks++;
+    let ok = true;
+    const base = mkByrd(0);
+    let c = { ...base.c, enemies: base.c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })) };
+    c = hit(c, 4, true).c;
+    if (flyingOf(c) !== 2) { fail(area, `攻击 1 次后应为 2 层，实测 ${flyingOf(c)}`); ok = false; }
+    // ⚠️ 必须走**真实的敌人回合开始流程**（prepareEnemyTurn），不能直接调
+    //    resetPerTurnEnemyCounters —— 否则把 state.ts 里的接线删掉，断言照样全绿。
+    c = prepareEnemyTurn({ ...c, isPlayerTurn: true });
+    if (flyingOf(c) !== 3) { fail(area, `自己回合开始应把充能回满到 3，实测 ${flyingOf(c)}`); ok = false; }
+    // 落地期间**不能**被回满，否则地面序列会被跳过
+    let c2 = { ...base.c, enemies: base.c.enemies.map(e => ({ ...e, currentHp: 200, maxHp: 200 })) };
+    for (let i = 0; i < 3; i++) c2 = hit(c2, 4, true).c;
+    c2 = prepareEnemyTurn({ ...c2, isPlayerTurn: true });
+    if (flyingOf(c2) !== 0) { fail(area, `已落地的鸟不该被回满飞行（否则会跳过地面序列），实测 ${flyingOf(c2)}`); ok = false; }
+    if (ok) console.log(`  [${area}] 充能未清空时回合开始回满（2→3）；已落地时不回满`);
+  }
+
+  // ---- 6. 啄击 / 俯冲的逐招升档 ----
+  {
+    checks++;
+    let ok = true;
+    const dmgOf = (asc: number, moveId: string) => {
+      const base = mkByrd(asc);
+      let c = { ...base.c, playerBlock: 0, playerHp: 999, playerMaxHp: 999, enemies: base.c.enemies.map(e => setIntentFromNextMove({ ...e, nextMoveId: moveId })) };
+      const intentHits = c.enemies[0].intent.hits;
+      const before = c.playerHp;
+      c = executeOneEnemyAction(c, c.enemies[0].uid, base.rng);
+      return { dmg: before - c.playerHp, intentHits };
+    };
+    // 啄击 1×5 → A2+ 1×6（意图里的段数也要跟着变，否则玩家看到的与实际不符）
+    const p0 = dmgOf(0, 'peck'), p2 = dmgOf(2, 'peck'), p20 = dmgOf(20, 'peck');
+    if (p0.dmg !== 5 || p0.intentHits !== 5) { fail(area, `啄击 A0 应 1×5（实伤 5 / 意图 5 段），实测 ${p0.dmg}/${p0.intentHits}`); ok = false; }
+    if (p2.dmg !== 6 || p2.intentHits !== 6) { fail(area, `啄击 A2 应 1×6（实伤 6 / 意图 6 段），实测 ${p2.dmg}/${p2.intentHits}`); ok = false; }
+    if (p20.dmg !== 6) { fail(area, `啄击 A20 应 1×6，实测 ${p20.dmg}`); ok = false; }
+    // 俯冲 12 → A2+ 14
+    const s0 = dmgOf(0, 'swoop'), s2 = dmgOf(2, 'swoop');
+    if (s0.dmg !== 12) { fail(area, `俯冲 A0 应 12，实测 ${s0.dmg}`); ok = false; }
+    if (s2.dmg !== 14) { fail(area, `俯冲 A2 应 14，实测 ${s2.dmg}`); ok = false; }
+    if (ok) console.log(`  [${area}] 啄击 1×5（A0）→ 1×6（A2+）；俯冲 12 → 14（意图段数与实际一致）`);
+  }
+
+  // ---- 7. AI：首回合不出俯冲、约束成立、权重排序 啄击>啼叫>俯冲 ----
+  {
+    checks++;
+    let ok = true;
+    const counts: Record<string, number> = { peck: 0, caw: 0, swoop: 0 };
+    let swoopFirst = 0;
+    let badRepeat = 0;
+    for (let seed = 0; seed < 200; seed++) {
+      const rng = new RNG(9000 + seed);
+      let e = createEnemy(getEnemy('byrd')!, 0, rng);
+      e = pickNextMove(e, rng, 0);
+      if (e.nextMoveId === 'swoop') swoopFirst++;
+      let hist: string[] = [];
+      for (let k = 0; k < 24; k++) {
+        e = pickNextMove({ ...e, moveHistory: [...hist, e.nextMoveId!] }, rng, 0);
+        const id = e.nextMoveId!;
+        counts[id] = (counts[id] ?? 0) + 1;
+        const h2 = [...hist, id];
+        // 约束：啼叫/俯冲不连出；啄击不连出三次
+        if (h2.length >= 2 && h2[h2.length - 1] === h2[h2.length - 2] && h2[h2.length - 1] !== 'peck') badRepeat++;
+        if (h2.length >= 3 && h2.slice(-3).every(x => x === 'peck')) badRepeat++;
+        hist = h2;
+      }
+    }
+    const total = counts.peck + counts.caw + counts.swoop;
+    if (swoopFirst !== 0) { fail(area, `鸟的首回合不该出「俯冲」（wiki: never starts with Swoop），实测 ${swoopFirst}/200`); ok = false; }
+    if (badRepeat !== 0) { fail(area, `鸟的 AI 违反了「啼叫/俯冲不连出、啄击不连出三次」的约束，实测 ${badRepeat} 次`); ok = false; }
+    if (!(counts.peck > counts.caw && counts.caw > counts.swoop)) {
+      fail(area, `鸟的招式权重排序应为 啄击>啼叫>俯冲，实测 ${counts.peck}/${counts.caw}/${counts.swoop}`); ok = false;
+    }
+    if (ok) {
+      const pct = (n: number) => ((n / total) * 100).toFixed(1);
+      console.log(`  [${area}] AI：首回合从不出俯冲；啄击 ${pct(counts.peck)}% > 啼叫 ${pct(counts.caw)}% > 俯冲 ${pct(counts.swoop)}%（wiki 50/30/20）；约束零违例`);
+    }
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -4421,6 +4733,8 @@ export default async function main() {
   checkAscensionPrecise();
   checkStartBuffAscension();
   checkDamageReporting();
+  checkMinorEnemyValues();
+  checkByrdFlying();
   await checkCombatFeedback();
   checkSprites();
   checkConditionalCards();

@@ -9,7 +9,7 @@ import type {
 import { RNG } from '../../rng';
 import {
   pickNextMove, setIntentFromNextMove, executeEnemyTurn, sweepDeadEnemies,
-  tickLifeLinkRevives, GREMLIN_KINDS, NEMESIS_INTANGIBLE_START,
+  tickLifeLinkRevives, GREMLIN_KINDS, NEMESIS_INTANGIBLE_START, resetPerTurnEnemyCounters,
 } from './enemies';
 import { drawCards, nextCardUid, playCard, flushRelicDraws } from './cards';
 import {
@@ -214,7 +214,8 @@ export function prepareEnemyTurn(state: CombatState): CombatState {
   newState = decayPlayerBuffs(newState);
 
   // 7. 敌人回合开始：触发敌人 poison/regen
-  newState.enemies = newState.enemies.map(e => tickEnemyBuffsTurnStart(e));
+  // 充能型 buff（鸟的飞行）的每回合回满，必须在 tickEnemyBuffsTurnStart 之后
+  newState.enemies = newState.enemies.map(e => resetPerTurnEnemyCounters(tickEnemyBuffsTurnStart(e)));
 
   // 7.5 中毒可能致死：必须在这里清扫，否则 0 血敌人仍会参与接下来的敌人行动，
   // 且 isCombatOver 无法判定胜利（表现为战斗卡死）。
@@ -426,7 +427,7 @@ function tickTheBomb(state: CombatState, log: TurnLog): CombatState {
   const dmg = getBuff(newState.playerBuffs, 'the_bomb_damage') || 40;
   newState = { ...newState, playerBuffs: removeBuff(newState.playerBuffs, 'the_bomb_damage') };
   for (const t of newState.enemies.filter(e => !e.isDead && e.currentHp > 0)) {
-    const r = dealDamageToEnemy({ ...t }, dmg);
+    const r = dealDamageToEnemy({ ...t }, dmg, { attack: false });
     newState = { ...newState, enemies: newState.enemies.map(e => (e.uid === t.uid ? r.enemy : e)) };
   }
   log.push({ text: `炸弹引爆：全体敌人受 ${dmg} 点伤害`, type: 'damage' });

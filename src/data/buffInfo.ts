@@ -159,6 +159,11 @@ const BUFF_INFO: Record<string, BuffInfo> = {
     desc: '受到攻击时，对攻击者造成等于层数的伤害。',
     isDebuff: false,
   },
+  flying: {
+    name: '飞行',
+    desc: '受到的**攻击**伤害减半；一回合内被打够层数就落地（间接伤害不计数也不减半）。',
+    isDebuff: false,
+  },
   metallicize: {
     name: '金属化',
     desc: '回合结束时获得等于层数的格挡。',

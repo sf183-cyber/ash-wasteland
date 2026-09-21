@@ -104,7 +104,7 @@ function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState 
       const aliveEnemies = newState.enemies.filter(e => !e.isDead);
       if (aliveEnemies.length > 0) {
         const target = rng ? rng.pick(aliveEnemies) : aliveEnemies[Math.floor(Math.random() * aliveEnemies.length)];
-        const result = dealDamageToEnemy({ ...target }, orb.evokeAmount);
+        const result = dealDamageToEnemy({ ...target }, orb.evokeAmount, { attack: false });
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
         log.push(enemyHitText('闪电球引发', target.def.name, result));
       }
@@ -120,7 +120,7 @@ function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState 
       const aliveEnemies = newState.enemies.filter(e => !e.isDead);
       if (aliveEnemies.length > 0) {
         const target = aliveEnemies.reduce((a, b) => a.currentHp > b.currentHp ? a : b);
-        const result = dealDamageToEnemy({ ...target }, orb.evokeAmount);
+        const result = dealDamageToEnemy({ ...target }, orb.evokeAmount, { attack: false });
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
         log.push(enemyHitText('暗影球引发', target.def.name, result));
       }

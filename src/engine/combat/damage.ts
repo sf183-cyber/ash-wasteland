@@ -1,5 +1,5 @@
 import type { CombatState, EnemyInstance, BuffStack, LogEntry } from '../../types';
-import { getBuff, hasBuff, applyBuff, decrementBuff } from './buffs';
+import { getBuff, hasBuff, applyBuff, decrementBuff, setBuff, removeBuff } from './buffs';
 import { hasRelic, dispatchOnTakeDamageRelics } from '../relics';
 
 // ============================================================
@@ -116,6 +116,14 @@ export function calcPlayerBlock(baseBlock: number, playerBuffs: BuffStack[]): nu
  * 对敌人造成伤害（先扣格挡，再扣血）。
  * 处理 intangible、buffer、artifact（artifact 不抵消伤害，只抵消 debuff）。
  *
+ * `options.attack` 必须显式给出：它决定这一击算不算「攻击伤害」。
+这一区分只在两处有实际影响，但都不能含糊：
+   · 鸟的「飞行」只对**攻击**伤害减半、也只被攻击伤害扣充能
+     （wiki: "Indirect damage bypasses Flying. This includes damage from Orbs, Poison…"）
+   · 愤怒 / 柔韧 / 反应等「受到攻击时」触发的效果
+**多个能力牌伤害**（重装 / 施虐本性 / 千刀万剐 / 火焰吐息 / 尸体爆炸）与
+**荆棘 / 烈焰屏障 / 能量球 / 药水 / 玩家的炸弹**都算间接伤害，一律 `attack: false`。
+
  * 返回：
  *   · `dealt`   —— **实际未格挡伤害**（已过无形降伤、已扣格挡），也就是界面/日志该显示的数字。
  *                  ⚠️ 击杀时会大于目标剩余生命（原版同样如此，伤害数字不按血量截断）。
@@ -129,13 +137,35 @@ export function calcPlayerBlock(baseBlock: number, playerBuffs: BuffStack[]): nu
 export function dealDamageToEnemy(
   enemy: EnemyInstance,
   rawDamage: number,
-  options: { bypassBlock?: boolean } = {}
+  options: { attack: boolean; bypassBlock?: boolean }
 ): { enemy: EnemyInstance; dealt: number; blocked: number; raw: number; killed: boolean } {
+  // ⚠️ attack 必须显式给出：src/ 下的调用点由 tsc 兜底，但 tools/ 不在 tsconfig 里，
+  //    漏传会在运行时静默把「攻击」当「间接」，所以这里 fail-loud。
+  if (typeof options?.attack !== 'boolean') {
+    throw new Error('dealDamageToEnemy: 必须显式传入 { attack: boolean }（决定这一击算不算攻击伤害）');
+  }
   if (enemy.isDead) return { enemy, dealt: 0, blocked: 0, raw: rawDamage, killed: false };
 
   let dmg = rawDamage;
 
-  // 无形（敌人）：伤害降为 1
+  // 飞行（鸟）：**攻击**伤害减半；每受到一次攻击就扣 1 层充能，扣光则落地。
+  // 间接伤害（能量球 / 中毒 / 荆棘 / 能力牌…）既不减半、也不扣充能。
+  const flying = getBuff(enemy.buffs, 'flying');
+  if (options.attack && flying > 0) {
+    dmg = Math.floor(dmg * 0.5);
+    const left = flying - 1;
+    // ⚠️ 扣光时**移除** buff（不是留 0 层）：落地期间每回合开头的充能重置必须跳过它，
+    //    否则「眩晕 → 头槌 → 起飞」这条地面序列永远走不到。
+    enemy = left > 0
+      ? { ...enemy, buffs: setBuff(enemy.buffs, 'flying', left) }
+      : {
+        ...enemy,
+        buffs: removeBuff(enemy.buffs, 'flying'),
+        aiState: { ...enemy.aiState, flyingLost: true },
+      };
+  }
+
+  // 无形（敌人）：伤害降为 1（放在飞行之后 —— 无形是硬性「降为 1」，不该再被减半成 0）
   if (hasBuff(enemy.buffs, 'intangible')) {
     dmg = 1;
   }

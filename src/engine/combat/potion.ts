@@ -192,7 +192,7 @@ export function applyPotionToCombat(
   if (e.damage) {
     for (const t of targets) {
       const dmg = calcPlayerAttackDamage(e.damage, [], t, { ignoreWeak: true });
-      const r = dealDamageToEnemy(t, dmg);
+      const r = dealDamageToEnemy(t, dmg, { attack: false });
       c.enemies = c.enemies.map(x => (x.uid === t.uid ? r.enemy : x));
       log.push({ text: enemyHitText(potion.name, t.def.name, r), type: 'damage' });
     }

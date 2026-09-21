@@ -145,6 +145,7 @@ export type BuffId =
   | 'regen'
   | 'poison'
   | 'thorns'
+  | 'flying'
   | 'metallicize'
   | 'plated_armor'
   | 'barricade'
@@ -296,9 +297,20 @@ export interface EnemyMove {
    * 数值来源：slaythespire.wiki.gg 对应敌人页的 `{{Asc|N}}` 标注。
    */
   asc?: {
-    normal?: { damage?: number; block?: number; strength?: number; count?: number };
-    hard?: { damage?: number; block?: number; strength?: number; count?: number };
+    normal?: { damage?: number; block?: number; strength?: number; count?: number; hits?: number };
+    hard?: { damage?: number; block?: number; strength?: number; count?: number; hits?: number };
   };
+  /**
+   * 开局随机伤害（暗灵·啃咬）：N 在**战斗开始时**抽一次，整场不变。
+   * 写法与 `maxHp` / `hpRange` 同一套 —— 这里给 A0 的范围，升档范围走 ascRandomDamage。
+   */
+  randomDamage?: [number, number];
+  /**
+   * 开局随机伤害的飞升范围：normal = A2/A3/A4 档、hard = A17/A18/A19 档
+   * （档位判定与 `asc` 完全一致，hard 覆盖 normal）。
+   * ⚠️ 用了它之后该招**不再吃「按敌人类型 +N」的伤害加成** —— 范围本身已按档选取。
+   */
+  ascRandomDamage?: { normal?: [number, number]; hard?: [number, number] };
 }
 
 /** 开局自带的常驻 buff 字段集（EnemyDef.startBuffs 与其飞升覆盖共用同一结构） */
@@ -310,6 +322,11 @@ export interface EnemyStartBuffs {
   regen?: number;
   /** 尖锐外皮（尖刺体）：被攻击时对攻击者反弹 N 点伤害 */
   thorns?: number;
+  /**
+   * 飞行（鸟）：受到的**攻击**伤害减半。层数 = 充能次数 —— 一回合内被攻击够这么多次就落地；
+   * 没被扣光的话在自己回合开始时回满。间接伤害既不减半也不扣充能（wiki Byrd）。
+   */
+  flying?: number;
   /** 板甲（甲壳寄生虫）：回合结束获得 N 点格挡，受到攻击后 -1 层 */
   platedArmor?: number;
   /** 愤怒（疯狂小鬼）：每次受到伤害时获得等量力量 */
@@ -427,8 +444,19 @@ export interface EnemyInstance {
   isEscaped: boolean;
   // Boss 专属
   phase: number;
+  /**
+   * 该实例是在哪一档飞升下创建的。意图文案里有些数值要看飞升档
+   * （如鸟的啄击 A2+ 从 1×5 变 1×6），而 setIntentFromNextMove 只拿得到实例，
+   * 所以把档位记在实例上，而不是给它加参数。
+   */
+  ascension: number;
   // 自定义状态（用于 AI）
   aiState?: Record<string, number | string | boolean>;
+  /**
+   * 开局随机确定的招式伤害（键 = moveId；目前只有暗灵的「啃咬」）。
+   * 由 createEnemy 抽一次、整场不变；setIntentFromNextMove 会把它写进意图数值。
+   */
+  rolledDamage?: Record<string, number>;
   /** 青铜球「停滞」夺走的牌：该敌人死亡时归还到玩家弃牌堆 */
   stasisCard?: CardInstance;
   /**

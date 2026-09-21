@@ -535,6 +535,8 @@ const ACT1_ENEMIES: EnemyDef[] = [
     // Act 1 in groups of three"）。三只里「中间」那只的招式顺序相反（Beam → Bolt），
     // 由 store 生成战斗时打上 aiState.patternOffset = 1（见 spawnEnemiesWithMeta）。
     party: { from: ['sentry'], count: 2 },
+    // wiki infobox：开局自带 Artifact 1（此前漏配，导致它吃到第一个 debuff）
+    startBuffs: { artifact: 1 },
     movePattern: ['bolt', 'beam'],
     moves: [
       {
@@ -551,9 +553,11 @@ const ACT1_ENEMIES: EnemyDef[] = [
         name: '电击',
         intent: {
           type: 'debuff',
-          description: '将 2 张「茫然」状态牌洗入弃牌堆。',
+          description: '将 2 张「茫然」状态牌洗入弃牌堆（A18+ 为 3 张）。',
         },
         custom: 'sentry_bolt',
+        // wiki: Adds (2;{{Asc|18|3}}) Dazed
+        asc: { hard: { count: 3 } },
       },
     ],
   },

@@ -28,13 +28,21 @@ export const ACT2_ENEMIES: EnemyDef[] = [
     maxHp: [25, 31],
     hpRange: [26, 33],
     color: '#8fb8d8',
-    aiType: 'random',
+    // wiki Byrd：Powers = Flying 3（{{Asc|17|4}}）
+    //   Flying = 受到的**攻击**伤害减半；一回合内被打够充能次数就落地；
+    //   没被扣光的话在自己回合开始时回满。间接伤害不计数也不减半。
+    startBuffs: { flying: 3 },
+    ascStartBuffs: { hard: { flying: 4 } },
+    aiType: 'custom',
+    customAi: 'byrd',
     firstMove: 'peck',
     moves: [
       {
         id: 'peck',
         name: '啄击',
-        intent: { type: 'attack', damage: 1, hits: 5, multiplier: 5, description: '造成 1×5 伤害。' },
+        intent: { type: 'attack', damage: 1, hits: 5, multiplier: 5, description: '造成 1×5 伤害（A2+ 为 1×6）。' },
+        // wiki: Deals (1×5;{{Asc|2|1×6}}) damage
+        asc: { normal: { hits: 6 } },
       },
       {
         id: 'caw',
@@ -44,7 +52,28 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'swoop',
         name: '俯冲',
-        intent: { type: 'attack', damage: 12, description: '造成 12 点伤害。' },
+        intent: { type: 'attack', damage: 12, description: '造成 12 点伤害（A2+ 为 14）。' },
+        // wiki: Deals (12;{{Asc|2|14}}) damage
+        asc: { normal: { damage: 14 } },
+      },
+      // ---- 落地后的三步（由 byrd 的 AI 按 moveHistory 依次取出）----
+      {
+        id: 'stunned',
+        name: '眩晕',
+        intent: { type: 'stun', description: '什么都不做。' },
+      },
+      {
+        id: 'headbutt',
+        name: '头槌',
+        intent: { type: 'attack', damage: 3, description: '造成 3 点伤害。' },
+      },
+      {
+        id: 'go_airborne',
+        name: '起飞',
+        intent: { type: 'unknown', description: '重新飞上天空（获得 3 层飞行，A17+ 为 4）。' },
+        custom: 'byrd_go_airborne',
+        // wiki: Gains (3;{{Asc|17|4}}) Flying
+        asc: { hard: { count: 4 } },
       },
     ],
   },
@@ -623,12 +652,17 @@ export const ACT3_ENEMIES: EnemyDef[] = [
       {
         id: 'nip',
         name: '啃咬',
+        // wiki: Deals N damage. N = Number between (7-11;{{Asc|2|9-13}}), chosen at the start of combat.
         intent: { type: 'attack', damage: 9, description: '造成 9 点伤害（开局在 7-11 间随机确定）。' },
+        randomDamage: [7, 11],
+        ascRandomDamage: { normal: [9, 13] },
       },
       {
         id: 'chomp',
         name: '撕咬',
-        intent: { type: 'attack', damage: 8, hits: 2, multiplier: 2, description: '造成 8×2 伤害。' },
+        intent: { type: 'attack', damage: 8, hits: 2, multiplier: 2, description: '造成 8×2 伤害（A2+ 为 9×2）。' },
+        // wiki: Deals (8×2;{{Asc|2|9×2}}) damage.
+        asc: { normal: { damage: 9 } },
       },
     ],
   },

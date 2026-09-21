@@ -51,7 +51,7 @@ export function moveAscOverride(
   move: EnemyMove | undefined,
   kind: EnemyKind,
   ascension: number,
-): { damage?: number; block?: number; strength?: number; count?: number } | null {
+): { damage?: number; block?: number; strength?: number; count?: number; hits?: number } | null {
   if (!move?.asc) return null;
   const mods = getAscensionMods(ascension);
   if (mods.harderMoves[kind]) return move.asc.hard ?? move.asc.normal ?? null;
@@ -138,10 +138,24 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
     if (sb.barricade) buffs = applyBuff(buffs, 'barricade', sb.barricade);
     if (sb.malleable) buffs = applyBuff(buffs, 'malleable', sb.malleable);
     if (sb.reactive) buffs = applyBuff(buffs, 'reactive', sb.reactive);
+    if (sb.flying) buffs = applyBuff(buffs, 'flying', sb.flying);
     // 时空扭曲：计数型，**必须用 setBuff**（applyBuff 会丢掉 amount 0，计数器就建不出来）
     if (sb.timeWarp !== undefined) buffs = setBuff(buffs, 'time_warp', sb.timeWarp);
     if (sb.lifeLink) buffs = applyBuff(buffs, 'life_link', sb.lifeLink);
     if (sb.curiosity) buffs = applyBuff(buffs, 'curiosity', sb.curiosity);
+  }
+
+  // 开局随机伤害（暗灵·啃咬）：范围按飞升档选取，**开局抽一次、整场不变**。
+  // 档位判定与 moveAscOverride 一致：hard 覆盖 normal，硬档没写就回退 normal。
+  let rolledDamage: Record<string, number> | undefined;
+  for (const m of def.moves) {
+    if (!m.randomDamage) continue;
+    const range = (mods.harderMoves[kind]
+      ? (m.ascRandomDamage?.hard ?? m.ascRandomDamage?.normal)
+      : (mods.damageBonus[kind] > 0 ? m.ascRandomDamage?.normal : undefined)) ?? m.randomDamage;
+    const [lo, hi] = range;
+    const val = rng ? rng.int(lo, hi) : lo + Math.floor(Math.random() * (hi - lo + 1));
+    (rolledDamage ??= {})[m.id] = val;
   }
 
   // 消退（瞬逝）：A17+ 多活 1 回合（wiki: Fading 5 / A17+ 6）
@@ -164,7 +178,9 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
     isDead: false,
     isEscaped: false,
     phase: 1,
+    ascension,
     ...(aiState ? { aiState } : {}),
+    ...(rolledDamage ? { rolledDamage } : {}),
   };
 }
 
@@ -472,6 +488,28 @@ function pickCustomAiMove(enemy: EnemyInstance, rng: RNG, ascension: number = 0)
     case 'transient':
       return 'attack';
 
+    // 鸟：飞行中 啄击 50% / 啼叫 30% / 俯冲 20%（首回合不出俯冲；啼叫与俯冲不连出、
+    // 啄击不连出三次）；被打落后固定走 眩晕 → 头槌 → 起飞 三步再回飞行。
+    // wiki: "Byrd never starts with Swoop." / 地面序列 "Stunned → Headbutt → Go Airborne"
+    case 'byrd': {
+      if (getBuff(enemy.buffs, 'flying') <= 0) {
+        // 地面三步用 moveHistory 推导，不需要额外的 aiState 计数
+        if (last === 'stunned') return 'headbutt';
+        if (last === 'headbutt') return 'go_airborne';
+        return 'stunned';
+      }
+      // 权重 10 格：啄击 5 / 啼叫 3 / 俯冲 2
+      const weighted = ['peck', 'peck', 'peck', 'peck', 'peck', 'caw', 'caw', 'caw', 'swoop', 'swoop'];
+      // 约束（wiki）：啼叫与俯冲不能连出；啄击可以连出但最多两次。
+      // 起点不能是俯冲（wiki: "Byrd never starts with Swoop."）
+      let pool = weighted.filter(id => (id === 'peck'
+        ? !hist.slice(-2).every(x => x === 'peck')
+        : id !== last));
+      if (hist.length === 0) pool = pool.filter(id => id !== 'swoop');
+      if (pool.length === 0) pool = ['peck'];
+      return rng.pick(pool);
+    }
+
     // 蠕动团：首回合在「连环击 / 重击 / 削弱攻击」里等概率；
     // 之后 寄生 10% / 格挡攻击 30% / 削弱攻击 20% / 连环击 30% / 重击 10%，
     // 寄生仅一次，且同一招不能连续两次（Reactive 重掷后同样受此约束）
@@ -503,6 +541,22 @@ export function setIntentFromNextMove(enemy: EnemyInstance): EnemyInstance {
   const move = enemy.def.moves.find(m => m.id === enemy.nextMoveId);
   if (!move) return enemy;
   const intent = { ...move.intent };
+  // 开局随机伤害（暗灵·啃咬）：把开局实际抽到的 N 写进意图，
+  // 否则玩家看到的会是数据里的基准值，与实际伤害不符。
+  const rolled = move.randomDamage ? enemy.rolledDamage?.[move.id] : undefined;
+  if (typeof rolled === 'number') {
+    intent.damage = rolled;
+    intent.description = `造成 ${rolled} 点伤害（开局随机确定）。`;
+  }
+  // 逐招飞升的**段数**覆盖（如鸟的啄击 A2+ 从 1×5 变 1×6）：意图里也要显示对，
+  // 否则玩家看到的段数与实际不符。档位从实例上读（createEnemy 写入的 ascension）。
+  const hitsOv = moveAscOverride(move, enemyKindOf(enemy.def), enemy.ascension ?? 0);
+  if (hitsOv?.hits !== undefined) {
+    intent.hits = hitsOv.hits;
+    if (intent.multiplier !== undefined) {
+      intent.description = `造成 ${intent.damage}×${hitsOv.hits} 伤害。`;
+    }
+  }
   // 少数招式的数值随回合数变化，数据里只能写基准值，这里按回合数改成实数
   // （回合数 = 已执行过的招式数 + 1）
   const turn = enemy.moveHistory.length + 1;
@@ -550,19 +604,43 @@ export function checkBossPhaseTransition(enemy: EnemyInstance): { enemy: EnemyIn
   return { enemy, phaseChanged: false };
 }
 
-// 反应（蠕动团）：把「受到攻击伤害」的标记兑现成一次意图重掷。
-// 由卡牌结算结束后调用一次（见 engine/combat/cards.ts 的 playCard），
-// 这样多段攻击 / 多个敌人也只重掷一次，不会在一次结算里反复抖动。
-export function resolveReactiveEnemies(state: CombatState, rng: RNG): CombatState {
-  if (!state.enemies.some(e => e.aiState?.reactiveHit)) return state;
+// 「受到攻击」之后的统一收尾（由卡牌结算结束后调用一次，见 engine/combat/cards.ts 的 playCard）。
+// 放在这里而不是伤害管线内部，是因为这两件事都需要 rng / 会改意图，
+// 而且**一次结算只该做一次**（多段攻击打同一只敌人时不会反复抖动）：
+//   · 反应（蠕动团）：重掷意图
+//   · 飞行被打落（鸟）：意图立刻变成「眩晕」
+//     （wiki: "Stunned (replaces current Intent when Flying is lost)"）
+export function resolveAttackReactions(state: CombatState, rng: RNG): CombatState {
+  if (!state.enemies.some(e => e.aiState?.reactiveHit || e.aiState?.flyingLost)) return state;
   const enemies = state.enemies.map(e => {
+    // 被打落 → 本回合的意图直接换成眩晕（下一招由 byrd 的 AI 从 moveHistory 推出来）
+    if (e.aiState?.flyingLost) {
+      const dropped = { ...e, aiState: { ...e.aiState, flyingLost: false }, nextMoveId: 'stunned' };
+      return setIntentFromNextMove(dropped);
+    }
     if (!e.aiState?.reactiveHit) return e;
     const cleared = { ...e, aiState: { ...e.aiState, reactiveHit: false } };
     if (cleared.isDead || cleared.isEscaped) return cleared;
-    const next = setIntentFromNextMove(pickNextMove(cleared, rng, state.ascension));
-    return next;
+    return setIntentFromNextMove(pickNextMove(cleared, rng, state.ascension));
   });
   return { ...state, enemies };
+}
+
+/**
+ * 每回合开头重置的**充能型**敌人 buff（在 tickEnemyBuffsTurnStart 之后调用）。
+ *
+ * 飞行的充能在**自己回合开始时**回满（wiki: "Resets charges at the start of next turn
+ * if not fully removed"）。⚠️ 层数被扣光时 buff 会被直接移除（落地），所以这里只处理
+ * 「还在飞」的情况 —— 否则「眩晕 → 头槌 → 起飞」这条地面序列会被跳过。
+ *
+ * 用 resolveStartBuffs 而不是 def.startBuffs，是为了让 A17+ 的 4 层也能正确回满。
+ */
+export function resetPerTurnEnemyCounters(enemy: EnemyInstance): EnemyInstance {
+  const max = resolveStartBuffs(enemy.def, enemy.ascension ?? 0)?.flying ?? 0;
+  if (max <= 0) return enemy;
+  const cur = getBuff(enemy.buffs, 'flying');
+  if (cur > 0 && cur < max) return { ...enemy, buffs: setBuff(enemy.buffs, 'flying', max) };
+  return enemy;
 }
 
 // ============================================================
@@ -818,9 +896,25 @@ function applyEnemyMoveCustom(
       log.push({ text: '你被缠绕：本回合无法打出攻击牌', type: 'debuff' });
       break;
 
-    case 'sentry_bolt':
-      newState = addStatusCardsToPlayer(newState, 'dazed', 2, log);
+    case 'byrd_go_airborne': {
+      // wiki: Gains (3;{{Asc|17|4}}) Flying —— 逐招数值走 EnemyMove.asc 的 count
+      const ov = moveAscOverride(
+        e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension,
+      );
+      const amount = ov?.count ?? 3;
+      e = { ...e, buffs: applyBuff(e.buffs, 'flying', amount) };
+      log.push({ text: `${e.def.name} 重新飞上天空（飞行 ${amount}）`, type: 'buff' });
       break;
+    }
+
+    case 'sentry_bolt': {
+      // 原版 wiki：洗入 2 张「茫然」（{{Asc|18|3}}）—— 逐招数值走 EnemyMove.asc
+      const ov = moveAscOverride(
+        e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension,
+      );
+      newState = addStatusCardsToPlayer(newState, 'dazed', ov?.count ?? 2, log);
+      break;
+    }
 
     case 'slime_boss_goop_spray':
       newState = addStatusCardsToPlayer(newState, 'slimed', 3, log);
@@ -1376,11 +1470,21 @@ export function executeEnemyTurn(
     // 「按敌人类型统一 +1/+2」的近似加成（见 engine/ascension.ts 的说明）。
     const usedMove = e.def.moves.find(m => m.id === e.nextMoveId);
     const ascOv = moveAscOverride(usedMove, enemyKindOf(e.def), newState.ascension);
-    const ascDmgBonus = ascOv?.damage !== undefined
-      ? ascOv.damage - intent.damage
-      : (e.def.ascDamageBonus
-        ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)]);
-    const hits = intent.hits || 1;
+    // 开局随机伤害的招式（暗灵·啃咬）：范围本身已按飞升档选取，**不能再叠成**，
+    // 否则 A2+ 会在 9-13 上再加 1。
+    const isRolled = usedMove?.randomDamage !== undefined
+      && e.rolledDamage?.[usedMove.id] !== undefined;
+    // ⚠️ 只要这招**有逐招数据**，伤害就以逐招为准 —— 没写 damage 等于「这招的升档不改伤害」，
+    //    绝不能再回退到「按类型 +1」。鸟的啄击只覆盖了段数（asc.normal.hits），
+    //    若这里回退，A2 就会变成 6 段 ×2 = 12 而不是 6 段 ×1 = 6。
+    const ascDmgBonus = isRolled
+      ? 0
+      : ascOv
+        ? (ascOv.damage ?? intent.damage) - intent.damage
+        : (e.def.ascDamageBonus
+          ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)]);
+    // 段数：逐招覆盖优先（鸟的啄击 A2+ 由 5 段变 6 段）
+    const hits = ascOv?.hits ?? intent.hits ?? 1;
     const stanceMult = getStanceDamageMultiplier(newState.stance, 'enemy');
     totalDealt = 0;
     for (let i = 0; i < hits; i++) {
@@ -1398,7 +1502,7 @@ export function executeEnemyTurn(
     // 反伤：荆棘（对当前攻击的敌人造成反伤）
     const thorns = getBuff(newState.playerBuffs, 'thorns');
     if (thorns > 0 && totalDealt > 0) {
-      const result = dealDamageToEnemy({ ...e }, thorns);
+      const result = dealDamageToEnemy({ ...e }, thorns, { attack: false });
       e = result.enemy;
       newState.enemies = newState.enemies.map(en => en.uid === e.uid ? e : en);
       log.push({ text: `荆棘反伤：${e.def.name} 受 ${thorns} 伤害`, type: 'damage' });
@@ -1406,7 +1510,7 @@ export function executeEnemyTurn(
     // Flame Barrier: 本回合受到攻击时给攻击者 N 伤害
     const flameBarrier = getBuff(newState.playerBuffs, 'flame_barrier');
     if (flameBarrier && flameBarrier > 0 && totalDealt > 0) {
-      const result = dealDamageToEnemy({ ...e }, flameBarrier);
+      const result = dealDamageToEnemy({ ...e }, flameBarrier, { attack: false });
       e = result.enemy;
       newState.enemies = newState.enemies.map(en => en.uid === e.uid ? e : en);
       log.push({ text: `烈焰屏障：${e.def.name} 受 ${flameBarrier} 伤害`, type: 'damage' });

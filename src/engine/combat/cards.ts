@@ -14,7 +14,7 @@ import {
   applyBuff, hasBuff, getBuff, setBuff, tryArtifact, removeBuff, decrementBuff,
 } from './buffs';
 import {
-  calcPlayerAttackDamage, calcPlayerBlock, dealDamageToEnemy,
+  calcPlayerAttackDamage, calcPlayerBlock, dealDamageToEnemy, enemyHitText,
 } from './damage';
 import { channelOrb, evokeRightmostOrb, increaseMaxOrbs } from './orbs';
 import { enterStance, getStanceDamageMultiplier, addMantra } from './stances';
@@ -381,7 +381,7 @@ export function playCard(
           });
           const result = dealDamageToEnemy(t, dmg);
           newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
-          log.push({ text: `${card.name} 对 ${t.def.name} 造成 ${result.dealt} 点伤害`, type: 'damage' });
+          log.push({ text: enemyHitText(card.name, t.def.name, result), type: 'damage' });
           if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
         }
       }
@@ -399,7 +399,7 @@ export function playCard(
         });
         const result = dealDamageToEnemy({ ...t }, dmg);
         newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
-        log.push({ text: `${card.name} 对 ${t.def.name} 造成 ${result.dealt} 点伤害`, type: 'damage' });
+        log.push({ text: enemyHitText(card.name, t.def.name, result), type: 'damage' });
         if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
       }
     } else if (target) {
@@ -417,7 +417,7 @@ export function playCard(
         });
         const result = dealDamageToEnemy({ ...cur }, dmg);
         newState.enemies = newState.enemies.map(e => e.uid === cur.uid ? result.enemy : e);
-        log.push({ text: `${card.name} 对 ${cur.def.name} 造成 ${result.dealt} 点伤害`, type: 'damage' });
+        log.push({ text: enemyHitText(card.name, cur.def.name, result), type: 'damage' });
         if (card.type === 'attack') newState = reflectEnemyThorns(newState, result.enemy, log);
       }
     }
@@ -1203,7 +1203,7 @@ function applyCustomEffects(
         const dmg = calcPlayerAttackDamage(Math.floor(base * stanceMult), newState.playerBuffs, t);
         const result = dealDamageToEnemy({ ...t }, dmg);
         newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? result.enemy : e));
-        log.push({ text: `思维爆破：${t.def.name} 受 ${result.dealt} 伤害（抽牌堆 ${base} 张）`, type: 'damage' });
+        log.push({ text: `${enemyHitText('思维爆破', t.def.name, result)}（抽牌堆 ${base} 张）`, type: 'damage' });
       }
       break;
     }
@@ -1518,7 +1518,7 @@ function applyCustomEffects(
           const dmg = calcPlayerAttackDamage(Math.floor(base * stanceMult), newState.playerBuffs, t);
           const result = dealDamageToEnemy({ ...t }, dmg);
           newState.enemies = newState.enemies.map(e => (e.uid === t.uid ? result.enemy : e));
-          log.push({ text: `暴风雪：${t.def.name} 受 ${result.dealt} 伤害`, type: 'damage' });
+          log.push({ text: enemyHitText('暴风雪', t.def.name, result), type: 'damage' });
         }
       } else {
         log.push({ text: '暴风雪：本场尚未引导过冰霜球', type: 'system' });
@@ -1866,7 +1866,7 @@ function applyCustomEffects(
         const dmg = calcPlayerAttackDamage(slamDmg, newState.playerBuffs, target);
         const result = dealDamageToEnemy({ ...target }, dmg);
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
-        log.push({ text: `${card.name}：${target.def.name} 受 ${result.dealt} 伤害`, type: 'damage' });
+        log.push({ text: enemyHitText(card.name, target.def.name, result), type: 'damage' });
       }
       break;
 
@@ -1881,7 +1881,7 @@ function applyCustomEffects(
           const dmg = calcPlayerAttackDamage(baseDmg, newState.playerBuffs, t);
           const result = dealDamageToEnemy({ ...t }, dmg);
           newState.enemies = newState.enemies.map(e => e.uid === t.uid ? result.enemy : e);
-          log.push({ text: `${t.def.name} 受 ${result.dealt} 伤害`, type: 'damage' });
+          log.push({ text: enemyHitText(card.name, t.def.name, result), type: 'damage' });
         }
       }
       break;

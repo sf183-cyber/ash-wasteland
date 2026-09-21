@@ -1,4 +1,4 @@
-import type { CombatState, EnemyDef, EnemyInstance, EnemyMove, CardInstance, BuffStack } from '../../types';
+import type { CombatState, EnemyDef, EnemyInstance, EnemyMove, EnemyStartBuffs, CardInstance, BuffStack } from '../../types';
 import { RNG } from '../../rng';
 import {
   applyBuff, getBuff, setBuff, hasBuff, tryArtifact,
@@ -95,6 +95,26 @@ export function tickLifeLinkRevives(state: CombatState): CombatState {
   };
 }
 
+/**
+ * 取某敌人在**当前飞升档**下的开局 buff（基值 + 逐敌升档覆盖）。
+ *
+ * 档位判定与 `moveAscOverride` 完全一致（同一套 A2/A3/A4 与 A17/A18/A19 判定）：
+ * hard 存在时覆盖 normal，两者都不生效时返回基值。
+ * ⚠️ 与招式不同：**基值永远生效**，升档只是覆盖某几个字段（不是「档位没开就不给 buff」）。
+ */
+export function resolveStartBuffs(def: EnemyDef, ascension: number): EnemyStartBuffs | undefined {
+  const base = def.startBuffs;
+  const asc = def.ascStartBuffs;
+  if (!asc) return base;
+  const kind = enemyKindOf(def);
+  const mods = getAscensionMods(ascension);
+  const patch = mods.harderMoves[kind]
+    ? (asc.hard ?? asc.normal)
+    : (mods.damageBonus[kind] > 0 ? asc.normal : undefined);
+  if (!patch) return base;
+  return { ...(base ?? {}), ...patch };
+}
+
 export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): EnemyInstance {
   const mods = getAscensionMods(ascension);
   const kind = enemyKindOf(def);
@@ -106,7 +126,7 @@ export function createEnemy(def: EnemyDef, ascension: number = 0, rng?: RNG): En
 
   // 开局自带的常驻能力（板甲/工件/荆棘/再生/力量…，见 EnemyDef.startBuffs）
   let buffs: BuffStack[] = [];
-  const sb = def.startBuffs;
+  const sb = resolveStartBuffs(def, ascension);
   if (sb) {
     if (sb.strength) buffs = applyBuff(buffs, 'strength', sb.strength);
     if (sb.dexterity) buffs = applyBuff(buffs, 'dexterity', sb.dexterity);

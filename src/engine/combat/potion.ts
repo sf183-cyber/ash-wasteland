@@ -16,7 +16,7 @@ import type {
 } from '../../types';
 import { RNG } from '../../rng';
 import { applyBuff, getBuff, decrementBuff } from './buffs';
-import { calcPlayerAttackDamage, calcPlayerBlock, dealDamageToEnemy } from './damage';
+import { calcPlayerAttackDamage, calcPlayerBlock, dealDamageToEnemy, enemyHitText } from './damage';
 import { drawCards, nextCardUid, canPlayCard, playCard } from './cards';
 import { channelOrb, increaseMaxOrbs } from './orbs';
 import { enterStance } from './stances';
@@ -194,7 +194,7 @@ export function applyPotionToCombat(
       const dmg = calcPlayerAttackDamage(e.damage, [], t, { ignoreWeak: true });
       const r = dealDamageToEnemy(t, dmg);
       c.enemies = c.enemies.map(x => (x.uid === t.uid ? r.enemy : x));
-      log.push({ text: `对 ${t.def.name} 造成 ${r.dealt} 点伤害`, type: 'damage' });
+      log.push({ text: enemyHitText(potion.name, t.def.name, r), type: 'damage' });
     }
   }
 

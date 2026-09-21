@@ -301,6 +301,39 @@ export interface EnemyMove {
   };
 }
 
+/** 开局自带的常驻 buff 字段集（EnemyDef.startBuffs 与其飞升覆盖共用同一结构） */
+export interface EnemyStartBuffs {
+  strength?: number;
+  dexterity?: number;
+  artifact?: number;
+  /** 再生（觉醒者）：每个己方回合回复 N 点生命 */
+  regen?: number;
+  /** 尖锐外皮（尖刺体）：被攻击时对攻击者反弹 N 点伤害 */
+  thorns?: number;
+  /** 板甲（甲壳寄生虫）：回合结束获得 N 点格挡，受到攻击后 -1 层 */
+  platedArmor?: number;
+  /** 愤怒（疯狂小鬼）：每次受到伤害时获得等量力量 */
+  angry?: number;
+  /** 壁垒（球形守卫）：格挡不再随回合结束清零 */
+  barricade?: number;
+  /** 柔韧（蛇草/蠕动团）：受到攻击伤害时获得等量格挡，随后本次交锋中递减 1 */
+  malleable?: number;
+  /** 反应（蠕动团）：受到攻击伤害时重掷自身意图 */
+  reactive?: number;
+  /**
+   * 时空扭曲（时间吞噬者）：开局带上「计数 0」的时空扭曲。
+   * 玩家每打出 12 张牌就强制结束其回合，并给持有者 +2 力量（wiki Time Warp）。
+   */
+  timeWarp?: number;
+  /**
+   * 生命链接（暗灵）：死亡时若同类还有存活，2 个己方回合后以 50% 生命复活（wiki Life Link）。
+   * 1 = 拥有该能力。
+   */
+  lifeLink?: number;
+  /** 好奇（觉醒者）：玩家每打出一张能力牌，持有者获得等量力量（wiki Curiosity） */
+  curiosity?: number;
+}
+
 export interface EnemyDef {
   id: string;
   name: string;
@@ -347,32 +380,18 @@ export interface EnemyDef {
    */
   party?: { from: string[]; count: number; minion?: boolean };
   /** 开局自带的常驻 buff（板甲/工件/荆棘/再生/力量…），由 createEnemy 施加 */
-  startBuffs?: {
-    strength?: number; dexterity?: number; artifact?: number;
-    regen?: number; thorns?: number; platedArmor?: number;
-    /** 愤怒：每次受到伤害时获得等量力量的层数（疯狂小鬼） */
-    angry?: number;
-    /** 壁垒：格挡不再随回合结束清零（球形守卫） */
-    barricade?: number;
-    /** 柔韧：受到攻击伤害时获得等量格挡，随后本回合内层数递减（蛇草/蠕动团块） */
-    malleable?: number;
-    /** 反应：受到攻击伤害时重掷自身意图（蠕动团） */
-    reactive?: number;
-    /**
-     * 时空扭曲（时间吞噬者）：开局带上「计数 0」的时空扭曲。
-     * 玩家每打出 12 张牌就强制结束其回合，并给持有者 +2 力量（wiki Time Warp）。
-     */
-    timeWarp?: number;
-    /**
-     * 生命链接（暗灵）：死亡时若同类还有存活，2 个己方回合后以 50% 生命复活（wiki Life Link）。
-     * 1 = 拥有该能力。
-     */
-    lifeLink?: number;
-    /**
-     * 好奇（觉醒者）：玩家每打出一张能力牌，持有者获得等量力量（wiki Curiosity）。
-     */
-    curiosity?: number;
-  };
+  startBuffs?: EnemyStartBuffs;
+  /**
+   * 开局 buff 的**飞升覆盖值**（原版里「开局能力」与「招式」是分开定义的，各有各的升档）。
+   *
+   * 档位判定与 `EnemyMove.asc` 完全同构（同一套 A2/A3/A4 与 A17/A18/A19 判定）：
+   *   · normal = A2/A3/A4 档（按敌人类型分别生效）
+   *   · hard   = A17/A18/A19 档；写了 hard 就用 hard，否则回退 normal
+   * 没写 `ascStartBuffs` 的敌人开局 buff **不随飞升变化** —— 这在原版里是多数情况
+   * （甲壳寄生虫的板甲恒 14、球形守卫的工件恒 3、蛇草的柔韧恒 3、青铜自动机的工件恒 3）。
+   * 数值来源：slaythespire.wiki.gg 敌人页 infobox 的 `{{Asc|N}}` 标注，已逐条核对。
+   */
+  ascStartBuffs?: { normal?: EnemyStartBuffs; hard?: EnemyStartBuffs };
   /** 开局自带的格挡（球形守卫 40） */
   startBlock?: number;
   /**

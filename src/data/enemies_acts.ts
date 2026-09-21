@@ -721,6 +721,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     color: '#8a6a4a',
     aiType: 'random',
     startBuffs: { thorns: 3 },
+    // wiki：Thorns 3（{{Asc|2|4}} | {{Asc|17|7}}）—— 普通怪，A2/A17 即 normal/hard 档
+    ascStartBuffs: { normal: { thorns: 4 }, hard: { thorns: 7 } },
     moves: [
       {
         id: 'attack',
@@ -1026,6 +1028,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     // 好奇（wiki Curiosity）：玩家每打出一张能力牌，觉醒者获得 1 点力量。
     // ⚠️ A19+ 原版为 2，本项目的飞升升档统一走 engine/ascension.ts 的类型近似，这里先给 1。
     startBuffs: { regen: 10, curiosity: 1 },
+    // wiki：Regenerate 10（{{Asc|19|15}}）、Curiosity 1（{{Asc|19|2}}）—— Boss，A19 是 hard 档
+    ascStartBuffs: { hard: { regen: 15, curiosity: 2 } },
     moves: [
       {
         id: 'slash',
@@ -1119,6 +1123,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     aiType: 'pattern',
     movePattern: ['circle_of_power', 'beam'],
     startBuffs: { artifact: 2 },
+    // wiki：Artifact 2（{{Asc|19|3}}）—— Boss，A19 是 hard 档
+    ascStartBuffs: { hard: { artifact: 3 } },
     moves: [
       {
         id: 'circle_of_power',
@@ -1146,6 +1152,8 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     aiType: 'pattern',
     movePattern: ['beam', 'square_of_protection'],
     startBuffs: { artifact: 2 },
+    // wiki：Artifact 2（{{Asc|19|3}}）—— Boss，A19 是 hard 档
+    ascStartBuffs: { hard: { artifact: 3 } },
     moves: [
       {
         id: 'beam',
@@ -1192,7 +1200,9 @@ export const ACT3_ENEMIES: EnemyDef[] = [
     hpRange: [21, 25],          // A7+
     color: '#b8543a',
     aiType: 'random',
-    startBuffs: { angry: 1 },   // 原版自带 Angry 1（A17+ 为 2）
+    startBuffs: { angry: 1 },
+    // wiki：Angry 1（{{Asc|17|2}}）—— 普通怪，A17 是 hard 档
+    ascStartBuffs: { hard: { angry: 2 } },
     moves: [
       {
         id: 'scratch',

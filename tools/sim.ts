@@ -22,7 +22,7 @@ import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
 } from '../src/engine/mapgen';
 import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
-import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy } from '../src/engine/combat/damage';
+import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy, enemyHitText } from '../src/engine/combat/damage';
 import { tickEnemyBuffsTurnStart, getBuff } from '../src/engine/combat/buffs';
 import {
   pickNextMove, setIntentFromNextMove, executeEnemyTurn, resolveReactiveEnemies,
@@ -4137,6 +4137,273 @@ function checkFightComposition() {
   }
 }
 
+// ============================================================
+// 开局 buff 的飞升升档（EnemyDef.startBuffs / ascStartBuffs）
+// ============================================================
+// 原版里「开局能力」与「招式」是**分开定义**的两组升档值。此前本项目只做了招式
+// （EnemyMove.asc），开局 buff 全是固定值 —— 于是尖刺体在 A17 少 4 层尖锐外皮、
+// 疯狂小鬼在 A17 少 1 层愤怒、觉醒者在 A19 少 5 点再生与 1 层好奇、多努/德卡
+// 在 A19 少 1 层工件。这里逐条钉住。
+function checkStartBuffAscension() {
+  const area = '开局 buff 飞升';
+
+  /** 按飞升等级创建该敌人，取某种 buff 的层数（0 = 没有该 buff） */
+  const startBuff = (defId: string, buffId: string, asc: number): number => {
+    const def = getEnemy(defId);
+    if (!def) return -1;
+    const e = createEnemy(def, asc, new RNG(20260921));
+    return e.buffs.find(b => b.id === buffId)?.amount ?? 0;
+  };
+
+  // ---- 1. 升档数值锚定 wiki 原文（用字面量，不用实现里的常量推期望）----
+  //  wiki infobox 写法：{{Asc|N|M}} = A N 及以上为 M；`3 ({{Asc|2|4}} | {{Asc|17|7}})` = 两档
+  //   · 尖刺体      Thorns 3 ({{Asc|2|4}} | {{Asc|17|7}})   → A0~1=3、A2~16=4、A17+=7
+  //   · 疯狂小鬼    Angry 1 ({{Asc|17|2}})                  → A0~16=1、A17+=2
+  //   · 觉醒者      Regenerate 10 ({{Asc|19|15}}) / Curiosity 1 ({{Asc|19|2}}) → A19+ 才变
+  //   · 多努 / 德卡 Artifact 2 ({{Asc|19|3}})               → A19+ 才变
+  {
+    const cases: [string, string, number, number][] = [
+      ['spiker', 'thorns', 0, 3],
+      ['spiker', 'thorns', 1, 3],
+      ['spiker', 'thorns', 2, 4],
+      ['spiker', 'thorns', 16, 4],
+      ['spiker', 'thorns', 17, 7],
+      ['spiker', 'thorns', 20, 7],
+      ['mad_gremlin', 'angry', 0, 1],
+      ['mad_gremlin', 'angry', 16, 1],
+      ['mad_gremlin', 'angry', 17, 2],
+      ['mad_gremlin', 'angry', 20, 2],
+      ['awakened_one', 'monster_regen', 0, 10],
+      ['awakened_one', 'monster_regen', 18, 10],
+      ['awakened_one', 'monster_regen', 19, 15],
+      ['awakened_one', 'monster_regen', 20, 15],
+      ['awakened_one', 'curiosity', 18, 1],
+      ['awakened_one', 'curiosity', 19, 2],
+      ['donu', 'artifact', 0, 2],
+      ['donu', 'artifact', 18, 2],
+      ['donu', 'artifact', 19, 3],
+      ['deca', 'artifact', 18, 2],
+      ['deca', 'artifact', 19, 3],
+    ];
+    const bad = cases.filter(([id, b, a, want]) => startBuff(id, b, a) !== want);
+    checks++;
+    if (bad.length > 0) {
+      fail(area, `开局 buff 升档与 wiki 不符：` + bad
+        .map(([id, b, a, want]) => `${id}.${b} A${a} 应为 ${want}，实测 ${startBuff(id, b, a)}`)
+        .join('；'));
+    } else {
+      console.log(`  [${area}] ${cases.length} 组升档值与 wiki 一致（尖刺体外皮 / 疯狂小鬼愤怒 / 觉醒者再生·好奇 / 多努·德卡工件）`);
+    }
+  }
+
+  // ---- 2. 记账：有 startBuffs 的敌人，要么写了 ascStartBuffs、要么在「wiki 上恒定」名单里 ----
+  //  名单逐条来自 wiki infobox，这些敌人的开局能力在任何飞升等级下都不变：
+  //   · shelled_parasite  Plated Armor 14（无 Asc）
+  //   · spheric_guardian  Artifact 3 / Block 40 / Barricade（无 Asc）
+  //   · snake_plant       Malleable 3（无 Asc）
+  //   · bronze_automaton  Artifact 3（无 Asc）
+  //   · writhing_mass     Malleable 4 / Reactive（无 Asc）
+  //   · darkling          Life Link（能力标记，没有层数可升）
+  //   · time_eater        Time Warp（计数型，开局 0 层，阈值另有 wiki 值）
+  const FLAT_ON_ASC = new Set([
+    'shelled_parasite', 'spheric_guardian', 'snake_plant', 'bronze_automaton',
+    'writhing_mass', 'darkling', 'time_eater',
+  ]);
+
+  {
+    const withBuffs = ENEMIES.filter(e => e.startBuffs);
+    // ① 「有开局 buff 却没在两边任一登记」是最危险的形态（新增敌人忘配 → 静默不升档）
+    const unaccounted = withBuffs
+      .filter(e => !e.ascStartBuffs && !FLAT_ON_ASC.has(e.id))
+      .map(e => e.id);
+    checks++;
+    if (unaccounted.length > 0) {
+      fail(area, `这些敌人有 startBuffs，但既没写 ascStartBuffs 也不在「wiki 恒定」名单里：`
+        + unaccounted.join('、'));
+    } else {
+      console.log(`  [${area}] ${withBuffs.length} 个有开局 buff 的敌人全部登记：`
+        + `${withBuffs.filter(e => e.ascStartBuffs).length} 个升档 / ${FLAT_ON_ASC.size} 个恒定`);
+    }
+
+    // ② 名单里的幽灵条目（id 不是敌人）与过期条目（其实已写 ascStartBuffs）
+    const ghost = [...FLAT_ON_ASC].filter(id => !ENEMIES.some(e => e.id === id));
+    const stale = [...FLAT_ON_ASC].filter(id =>
+      ENEMIES.some(e => e.id === id && e.ascStartBuffs));
+    checks++;
+    if (ghost.length > 0) fail(area, `「wiki 恒定」名单里有不存在的敌人 id：${ghost.join('、')}`);
+    if (stale.length > 0) fail(area, `「wiki 恒定」名单里这些敌人其实已经写了 ascStartBuffs，应删掉名单条目：${stale.join('、')}`);
+    if (ghost.length === 0 && stale.length === 0) {
+      console.log(`  [${area}] 「wiki 恒定」名单无幽灵/过期条目`);
+    }
+  }
+
+  // ---- 3. 结构：ascStartBuffs 是**覆盖**，不能独立存在；且覆盖值必须让能力更强 ----
+  {
+    const orphan = ENEMIES.filter(e => e.ascStartBuffs && !e.startBuffs).map(e => e.id);
+    checks++;
+    if (orphan.length > 0) {
+      fail(area, `这些敌人只写了 ascStartBuffs 却没有 startBuffs（覆盖没有基数）：${orphan.join('、')}`);
+    } else {
+      console.log(`  [${area}] ascStartBuffs 全部挂在有基值的敌人上`);
+    }
+
+    // 原版的开局能力升档一律是「更强」；写成更弱/相同基本是笔误
+    const notStronger: string[] = [];
+    for (const e of ENEMIES) {
+      if (!e.ascStartBuffs || !e.startBuffs) continue;
+      for (const tier of ['normal', 'hard'] as const) {
+        const patch = e.ascStartBuffs[tier];
+        if (!patch) continue;
+        for (const [k, v] of Object.entries(patch)) {
+          const base = (e.startBuffs as Record<string, number | undefined>)[k];
+          if (typeof v !== 'number' || typeof base !== 'number') continue;
+          if (v <= base) notStronger.push(`${e.id}.${k} ${tier}=${v} ≤ 基值 ${base}`);
+        }
+      }
+    }
+    checks++;
+    if (notStronger.length > 0) {
+      fail(area, `开局 buff 的升档值必须严格强于基值，以下不满足：${notStronger.join('、')}`);
+    } else {
+      console.log(`  [${area}] 所有 ascStartBuffs 覆盖值都严格强于基值`);
+    }
+  }
+}
+
+// ============================================================
+// 伤害上报：dealDamageToEnemy 的 dealt 必须是「实际未格挡伤害」
+// ============================================================
+// 旧实现 `return { enemy, dealt: rawDamage, killed }` —— dealt 是**原始伤害**，
+// 于是「20 点攻击打在 20 格挡的敌人上」会在战斗日志里记成「造成 20 点伤害」，
+// 无形期间也照报原值。这里三个层次都钉住：纯函数、日志文案、真实打牌端到端。
+function checkDamageReporting() {
+  const area = '伤害上报';
+
+  const fresh = (defId: string) => createEnemy(getEnemy(defId)!, 0, new RNG(20260921));
+
+  // ---- 1. 纯函数：dealt / blocked / raw 三个字段各自的语义 ----
+  {
+    checks++;
+    let ok = true;
+    const base = { ...fresh('cultist'), currentHp: 100, maxHp: 100, block: 0 };
+
+    // 20 点打在 5 格挡上 → 掉血 15、被挡 5
+    const r1 = dealDamageToEnemy({ ...base, block: 5 }, 20);
+    if (r1.dealt !== 15) { fail(area, `20 打 5 格挡：dealt 应 15，实测 ${r1.dealt}`); ok = false; }
+    if (r1.blocked !== 5) { fail(area, `20 打 5 格挡：blocked 应 5，实测 ${r1.blocked}`); ok = false; }
+    if (r1.raw !== 20) { fail(area, `20 打 5 格挡：raw 应 20，实测 ${r1.raw}`); ok = false; }
+    if (100 - r1.enemy.currentHp !== 15) { fail(area, `20 打 5 格挡：实际掉血应 15，实测 ${100 - r1.enemy.currentHp}`); ok = false; }
+
+    // 20 点打在 30 格挡上 → 完全挡下，dealt 必须是 0（旧实现虚报 20）
+    const r2 = dealDamageToEnemy({ ...base, block: 30 }, 20);
+    if (r2.dealt !== 0) { fail(area, `20 打 30 格挡：dealt 应 0，实测 ${r2.dealt}（旧实现虚报 20）`); ok = false; }
+    if (r2.blocked !== 20) { fail(area, `20 打 30 格挡：blocked 应 20，实测 ${r2.blocked}`); ok = false; }
+    if (r2.enemy.currentHp !== 100) { fail(area, `完全格挡后不该掉血，实测 ${r2.enemy.currentHp}`); ok = false; }
+
+    // 无形：50 点降为 1（旧实现照报 50）
+    const r3 = dealDamageToEnemy({ ...base, buffs: applyBuff([], 'intangible', 1) }, 50);
+    if (r3.dealt !== 1) { fail(area, `无形下 50 应只得 1，实测 ${r3.dealt}（旧实现虚报 50）`); ok = false; }
+    if (r3.blocked !== 0) { fail(area, `无形下不应有格挡吸收，实测 ${r3.blocked}`); ok = false; }
+    if (100 - r3.enemy.currentHp !== 1) { fail(area, `无形下实际掉血应 1，实测 ${100 - r3.enemy.currentHp}`); ok = false; }
+
+    // 穿透格挡（bypassBlock）：不受格挡影响
+    const r4 = dealDamageToEnemy({ ...base, block: 30 }, 12, { bypassBlock: true });
+    if (r4.dealt !== 12 || r4.blocked !== 0) {
+      fail(area, `bypassBlock 下应原样打 12，实测 dealt=${r4.dealt} blocked=${r4.blocked}`); ok = false;
+    }
+
+    // 已死亡的敌人：三个字段都归零/原值，不产生副作用
+    const r5 = dealDamageToEnemy({ ...base, isDead: true }, 7);
+    if (r5.dealt !== 0 || r5.blocked !== 0 || r5.raw !== 7 || r5.killed) {
+      fail(area, `已死亡敌人应返回 dealt=0/blocked=0/raw=7/killed=false，实测 ${JSON.stringify({ d: r5.dealt, b: r5.blocked, r: r5.raw, k: r5.killed })}`);
+      ok = false;
+    }
+
+    if (ok) console.log(`  [${area}] dealt/blocked/raw 语义正确：15+5 / 0+20 / 无形 1 / 穿透 12 / 已死亡归零`);
+  }
+
+  // ---- 2. 日志文案：完全被格挡时不再谎报「造成 0 点伤害」----
+  {
+    checks++;
+    let ok = true;
+    const hit = enemyHitText('打击', '球形守卫', { dealt: 15, blocked: 5 });
+    const wall = enemyHitText('打击', '球形守卫', { dealt: 0, blocked: 20 });
+    const zero = enemyHitText('打击', '球形守卫', { dealt: 0, blocked: 0 });
+
+    if (!hit.includes('15')) { fail(area, `有伤害时日志应报 15，实测「${hit}」`); ok = false; }
+    if (/0 点伤害/.test(hit)) { fail(area, `有伤害时不该出现「0 点伤害」，实测「${hit}」`); ok = false; }
+    if (!wall.includes('格挡')) { fail(area, `完全被格挡时日志应写明格挡，实测「${wall}」`); ok = false; }
+    if (wall.includes('0 点伤害')) { fail(area, `完全被格挡时不该出现「0 点伤害」，实测「${wall}」`); ok = false; }
+    if (!zero.includes('未能')) { fail(area, `零伤害零格挡时应有兜底文案，实测「${zero}」`); ok = false; }
+
+    if (ok) console.log(`  [${area}] 日志文案：「${hit}」/「${wall}」/「${zero}」`);
+  }
+
+  // ---- 3. 端到端：真实打一张攻击牌，日志里的数字必须等于敌人实际掉血 ----
+  //  这一层才是真正防回归的：它同时覆盖「引擎算得对」与「日志读对字段」。
+  {
+    const rng = new RNG(20260921);
+    const play = (cardId: string, enemyBlock: number, buffs = [] as ReturnType<typeof applyBuff>) => {
+      const p = makePlayer('ironclad');
+      const def = getCard(cardId)!;
+      const card = { ...def, uid: nextCardUid(), upgraded: false, upgradeCount: 0 };
+      let c = initCombat(p, [fresh('cultist')], rng, 0);
+      c = {
+        ...c, energy: 99, maxEnergy: 99, hand: [card],
+        enemies: c.enemies.map(e => ({ ...e, block: enemyBlock, buffs, currentHp: 100, maxHp: 100 })),
+      };
+      const hpBefore = c.enemies[0].currentHp;
+      const out = playCard(c, card.uid, c.enemies[0].uid, p, c.relics, rng);
+      const hpAfter = out.enemies[0]?.currentHp ?? 0;
+      // 只取这张牌自己那一行（「牌名 + 空格」开头；「牌名：」开头的挡/抽牌日志不算）
+      const line = [...out.combatLog].reverse().find(l => l.text.startsWith(def.name + ' '))?.text ?? '';
+      return { line, actual: hpBefore - hpAfter, out };
+    };
+
+    checks++;
+    let ok = true;
+
+    // 打击 6 点打在 4 格挡上 → 实际掉 2，日志必须写 2
+    const partial = play('strike_r', 4);
+    if (partial.actual !== 2) { fail(area, `打击 6 打 4 格挡：实际掉血应 2，实测 ${partial.actual}`); ok = false; }
+    if (!partial.line.includes('2 点伤害')) {
+      fail(area, `打击 6 打 4 格挡：日志应报 2 点伤害，实测「${partial.line}」`); ok = false;
+    }
+    if (partial.line.includes('6 点伤害')) {
+      fail(area, `日志报的是原始伤害 6（旧 bug 形态），实测「${partial.line}」`); ok = false;
+    }
+
+    // 打击 6 点打在 20 格挡上 → 完全挡下，日志不得报伤害数字
+    const walled = play('strike_r', 20);
+    if (walled.actual !== 0) { fail(area, `打击 6 打 20 格挡：不应掉血，实测 ${walled.actual}`); ok = false; }
+    if (/\d+ 点伤害/.test(walled.line)) {
+      fail(area, `完全被格挡时日志仍报了伤害数字，实测「${walled.line}」`); ok = false;
+    }
+
+    // 无形下的敌人：打击 6 → 只掉 1
+    const intangible = play('strike_r', 0, applyBuff([], 'intangible', 1));
+    if (intangible.actual !== 1) { fail(area, `无形下打击应只掉 1，实测 ${intangible.actual}`); ok = false; }
+    if (!intangible.line.includes('1 点伤害')) {
+      fail(area, `无形下日志应报 1 点伤害，实测「${intangible.line}」`); ok = false;
+    }
+
+    // ⚠️ 单体与全体走的是**两条不同的日志代码路径**（单体用 cur、全体用 t），
+    //    只测单体等于漏掉全体那三处。横扫（全体 8 点）打在 3 格挡上单独覆盖一次。
+    const splash = play('cleave', 3);
+    if (splash.actual !== 5) { fail(area, `横扫 8 打 3 格挡：实际掉血应 5，实测 ${splash.actual}`); ok = false; }
+    if (!splash.line.includes('5 点伤害')) {
+      fail(area, `横扫 8 打 3 格挡：日志应报 5 点伤害，实测「${splash.line}」`); ok = false;
+    }
+    if (splash.line.includes('8 点伤害')) {
+      fail(area, `横扫日志报的是原始伤害 8（旧 bug 形态），实测「${splash.line}」`); ok = false;
+    }
+
+    if (ok) {
+      console.log(`  [${area}] 真实打牌端到端：「${partial.line}」/「${walled.line}」/「${intangible.line}」/「${splash.line}」`);
+    }
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -4152,6 +4419,8 @@ export default async function main() {
   checkBossMechanics();
   checkFightComposition();
   checkAscensionPrecise();
+  checkStartBuffAscension();
+  checkDamageReporting();
   await checkCombatFeedback();
   checkSprites();
   checkConditionalCards();

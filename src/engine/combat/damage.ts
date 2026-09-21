@@ -112,14 +112,26 @@ export function calcPlayerBlock(baseBlock: number, playerBuffs: BuffStack[]): nu
 // 实际伤害结算
 // ============================================================
 
-// 对敌人造成伤害（先扣格挡，再扣血）
-// 处理 intangible、buffer、artifact（artifact 不抵消伤害，只抵消 debuff）
+/**
+ * 对敌人造成伤害（先扣格挡，再扣血）。
+ * 处理 intangible、buffer、artifact（artifact 不抵消伤害，只抵消 debuff）。
+ *
+ * 返回：
+ *   · `dealt`   —— **实际未格挡伤害**（已过无形降伤、已扣格挡），也就是界面/日志该显示的数字。
+ *                  ⚠️ 击杀时会大于目标剩余生命（原版同样如此，伤害数字不按血量截断）。
+ *   · `blocked` —— 被格挡吸收掉的量。
+ *   · `raw`     —— 传入的原始伤害（未过无形、未扣格挡）。
+ *
+ * 旧实现把 `dealt` 填成 `rawDamage`，于是「20 点攻击打在 20 格挡上」会被日志记成
+ * 「造成 20 点伤害」；无形期间也照报原值 —— 已修正。需要「实际掉血」时用
+ * `命中前 currentHp - 命中后 currentHp`（击杀时会小于 `dealt`）。
+ */
 export function dealDamageToEnemy(
   enemy: EnemyInstance,
   rawDamage: number,
   options: { bypassBlock?: boolean } = {}
-): { enemy: EnemyInstance; dealt: number; killed: boolean } {
-  if (enemy.isDead) return { enemy, dealt: 0, killed: false };
+): { enemy: EnemyInstance; dealt: number; blocked: number; raw: number; killed: boolean } {
+  if (enemy.isDead) return { enemy, dealt: 0, blocked: 0, raw: rawDamage, killed: false };
 
   let dmg = rawDamage;
 
@@ -141,11 +153,12 @@ export function dealDamageToEnemy(
     };
   }
 
-  // 扣格挡
+  // 扣格挡（记下吸收量，供返回值与日志使用）
+  let blockedAmt = 0;
   if (!options.bypassBlock) {
-    const blocked = Math.min(enemy.block, dmg);
-    enemy = { ...enemy, block: enemy.block - blocked };
-    dmg -= blocked;
+    blockedAmt = Math.min(enemy.block, dmg);
+    enemy = { ...enemy, block: enemy.block - blockedAmt };
+    dmg -= blockedAmt;
   }
 
   enemy = { ...enemy, currentHp: enemy.currentHp - dmg };
@@ -167,7 +180,24 @@ export function dealDamageToEnemy(
 
   const killed = enemy.currentHp <= 0;
 
-  return { enemy, dealt: rawDamage, killed };
+  return { enemy, dealt: dmg, blocked: blockedAmt, raw: rawDamage, killed };
+}
+
+/**
+ * 战斗日志里描述一次「对敌命中」。
+ *
+ * 用 `dealt`（实际未格挡伤害）而不是 `raw` —— 旧实现返回 rawDamage，
+ * 于是「20 点攻击打在 20 格挡的敌人上」会记成「造成 20 点伤害」，与画面完全不符。
+ * 完全被格挡时也不再报「造成 0 点伤害」，改成明确写「被格挡挡下」。
+ */
+export function enemyHitText(
+  attacker: string,
+  targetName: string,
+  r: { dealt: number; blocked: number }
+): string {
+  if (r.dealt > 0) return `${attacker} 对 ${targetName} 造成 ${r.dealt} 点伤害`;
+  if (r.blocked > 0) return `${attacker} 被 ${targetName} 的格挡挡下`;
+  return `${attacker} 对 ${targetName} 未能造成伤害`;
 }
 
 // 对玩家造成伤害

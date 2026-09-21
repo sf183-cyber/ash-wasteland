@@ -1,7 +1,7 @@
 import type { CombatState, Orb, OrbType } from '../../types';
 import { RNG } from '../../rng';
 import { getBuff } from './buffs';
-import { dealDamageToEnemy } from './damage';
+import { dealDamageToEnemy, enemyHitText } from './damage';
 
 // ============================================================
 // 能量球系统（Defect 专属）
@@ -106,7 +106,7 @@ function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState 
         const target = rng ? rng.pick(aliveEnemies) : aliveEnemies[Math.floor(Math.random() * aliveEnemies.length)];
         const result = dealDamageToEnemy({ ...target }, orb.evokeAmount);
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
-        log.push(`闪电球引发：${target.def.name} 受 ${result.dealt} 点伤害`);
+        log.push(enemyHitText('闪电球引发', target.def.name, result));
       }
       break;
     }
@@ -122,7 +122,7 @@ function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState 
         const target = aliveEnemies.reduce((a, b) => a.currentHp > b.currentHp ? a : b);
         const result = dealDamageToEnemy({ ...target }, orb.evokeAmount);
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
-        log.push(`暗影球引发：${target.def.name} 受 ${result.dealt} 点伤害`);
+        log.push(enemyHitText('暗影球引发', target.def.name, result));
       }
       break;
     }

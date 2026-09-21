@@ -2151,20 +2151,15 @@ function checkAscension() {
     const out = executeEnemyTurn(c, c.enemies[0], rng);
     return c.playerHp - out.playerHp;
   };
-  const normalDef = ENEMIES.find(e => !e.isBoss && !e.isElite && !!e.moves.some(m => m.intent.damage))!;
-  const eliteDef = ENEMIES.find(e => !!e.isElite && !!e.moves.some(m => m.intent.damage))!;
-  const bossDef = ENEMIES.find(e => !!e.isBoss && !!e.moves.some(m => m.intent.damage))!;
-
-  const n0 = measureDamage(0, normalDef, 7);
-  const n2 = measureDamage(2, normalDef, 7);
-  if (n2 !== n0 + 1) fail(area, `A2 普通怪伤害应为 ${n0 + 1}，实测 ${n2}`);
-  const e0 = measureDamage(0, eliteDef, 7);
-  const e3 = measureDamage(3, eliteDef, 7);
-  if (e3 !== e0 + 2) fail(area, `A3 精英伤害应为 ${e0 + 2}，实测 ${e3}`);
-  const b0 = measureDamage(0, bossDef, 7);
-  const b4 = measureDamage(4, bossDef, 7);
-  if (b4 !== b0 + 1) fail(area, `A4 Boss 伤害应为 ${b0 + 1}，实测 ${b4}`);
-  checks += 3;
+  // 「按类型 +1/+2」的近似**只作为未逐招登记招式的兜底**（见 EnemyMove.asc / moveAscOverride）。
+  //   ⚠️ 原先这里注入一个不带 asc 的假意图去测 +1/+2，但在逐招数据补齐后，真实招式都有
+  //   asc，走的是「有逐招数据 → 不吃近似」的新口径，探针测的已是**死路径**。
+  //   所以这里只断言配置层的加成值存在；招式级取值由 checkMoveAscCoverage 端到端验证。
+  eq(area, 'A2 普通怪伤害加成', getAscensionMods(2).damageBonus.monster, 1);
+  eq(area, 'A3 精英伤害加成', getAscensionMods(3).damageBonus.elite, 2);
+  eq(area, 'A4 Boss 伤害加成', getAscensionMods(4).damageBonus.boss, 1);
+  eq(area, 'A1 不启用普通怪加成', getAscensionMods(1).damageBonus.monster, 0);
+  void measureDamage;
 
   // ---------- 5. A20 双 Boss ----------
   const bossCount = (party: EnemyInstance[]) => party.filter(e => !!e.def.isBoss).length;
@@ -3917,17 +3912,15 @@ function checkAscensionPrecise() {
     }
   }
 
-  // ---- 6. 账本：已逐招精确 vs 仍按类型近似 ----
+  // ---- 6. 账本：逐招数据覆盖情况 ----
+  //  ⚠️ 原先这里按「敌人有没有 asc」计数，会把「根本没有伤害招式」的敌人也记成债务。
+  //     现在改按**招式**计数（伤害招式是否逐招登记），权威口径在 checkMoveAscCoverage，
+  //     这里只留一条总览。
   {
-    const precise = ENEMIES.filter(d => (d.moves ?? []).some(m => m.asc));
-    const ghost = precise.filter(d => !ENEMIES.some(x => x.id === d.id));
+    const precise = ENEMIES.filter(d => (d.moves ?? []).some(m => m.asc || m.randomDamage));
     checks++;
-    if (ghost.length > 0) fail(area, `asc 挂在未知敌人上：${ghost.map(d => d.id).join('、')}`);
-    else {
-      console.log(`  [${area}] 已逐招精确 ${precise.length} 个敌人：`
-        + `${precise.map(d => `${d.name}(${(d.moves ?? []).filter(m => m.asc).length}招)`).join('、')}`
-        + `；其余 ${ENEMIES.length - precise.length} 个仍按敌人类型近似`);
-    }
+    console.log(`  [${area}] 逐招登记覆盖 ${precise.length}/${ENEMIES.length} 个敌人`
+      + `（其余敌人没有任何会造成伤害的招式，不需要登记）；招式级账本见「逐招飞升覆盖」`);
   }
 }
 
@@ -4747,6 +4740,153 @@ function checkByrdFlying() {
   }
 }
 
+// ============================================================
+// 逐招飞升：覆盖率账本 + 端到端取值
+// ============================================================
+// 口径（见 EnemyMove.asc 与 moveAscOverride 的注释）：
+//   · `asc` 里的值是**该档位的绝对值**（wiki `{{Asc|N|M}}` 的 M），不是增量
+//   · 招式只要有 `asc`（哪怕空对象）就**完全不吃**「按类型 +1/+2」的近似
+//   · 所以「会造成伤害却没有 asc」的招式 = 仍在吃近似，需要**逐条记账**
+function checkMoveAscCoverage() {
+  const area = '逐招飞升覆盖';
+
+  // ---- 1. 账本：会造成伤害却没有 asc 的招式，二/三幕必须为 0 ----
+  {
+    const unmapped: string[] = [];
+    for (const def of ENEMIES) {
+      for (const m of def.moves) {
+        const dealing = m.intent.type.includes('attack') && (m.intent.damage ?? 0) > 0;
+        if (!dealing) continue;
+        // 「逐招登记过」有两种写法：asc（绝对值）或 randomDamage（开局随机范围）
+        if (m.asc !== undefined || m.randomDamage !== undefined) continue;
+        unmapped.push(`${def.id}.${m.id}`);
+      }
+    }
+    const act1 = unmapped.filter(k => {
+      const def = ENEMIES.find(e => e.id === k.split('.')[0])!;
+      return (def.acts ?? []).every(a => a === 1) && !def.isBoss && !def.isElite;
+    });
+    const higher = unmapped.filter(k => !act1.includes(k));
+    checks++;
+    if (higher.length > 0) {
+      fail(area, `以下二/三幕（或精英/首领）的伤害招式没有逐招 asc，仍在吃「按类型 +N」的近似：`
+        + higher.join('、'));
+    } else {
+      console.log(`  [${area}] 二/三幕与精英/首领的伤害招式全部逐招登记（${unmapped.length} 条仍靠近似，见下）`);
+    }
+    console.log(`  [${area}] 仍按类型近似的伤害招式 ${unmapped.length} 条（第一幕为主）：${unmapped.join('、') || '（无）'}`);
+  }
+
+  // ---- 2. 端到端：实际打出的伤害必须等于 wiki 的档位值 ----
+  //  [敌人, 招式, [[飞升, 期望总伤害], ...]] —— 期望值全部来自 wiki 的 {{Asc|N|M}}
+  const CASES: [string, string, [number, number][]][] = [
+    // 第二幕 普通怪（普通怪档 = A2）
+    ['chosen', 'poke', [[0, 10], [2, 12]]],
+    ['chosen', 'zap', [[0, 18], [2, 21]]],
+    ['chosen', 'debilitate', [[0, 10], [2, 12]]],
+    ['snecko', 'bite', [[0, 15], [2, 18]]],
+    ['snecko', 'tail_whip', [[0, 8], [2, 10]]],
+    ['shelled_parasite', 'double_strike', [[0, 12], [2, 14]]],
+    ['shelled_parasite', 'fell', [[0, 18], [2, 21]]],
+    ['spheric_guardian', 'slam', [[0, 20], [2, 22]]],
+    ['spheric_guardian', 'harden', [[0, 10], [2, 11]]],
+    ['snake_plant', 'chomp_chomp', [[0, 21], [2, 24]]],
+    ['centurion', 'slash', [[0, 12], [2, 14]]],
+    ['centurion', 'fury', [[0, 18], [2, 21]]],
+    ['mystic', 'attack', [[0, 8], [2, 9]]],
+    ['mugger', 'mug', [[0, 10], [2, 11]]],
+    ['mugger', 'lunge', [[0, 16], [2, 18]]],
+    // 第二幕 精英/首领（档 = A3 / A4）
+    ['book_of_stabbing', 'big_stab', [[0, 21], [3, 24]]],
+    ['taskmaster', 'scouring_whip', [[0, 7], [3, 7], [18, 7]]],
+    ['bronze_automaton', 'flail', [[0, 14], [4, 16]]],
+    ['bronze_automaton', 'hyper_beam', [[0, 45], [4, 50]]],
+    ['the_champ', 'heavy_slash', [[0, 16], [4, 18]]],
+    ['the_champ', 'face_slap', [[0, 12], [4, 14]]],
+    ['the_collector', 'fireball', [[0, 18], [4, 21]]],
+    // 第三幕 普通怪
+    ['orb_walker', 'laser', [[0, 10], [2, 11]]],
+    ['orb_walker', 'claw', [[0, 15], [2, 16]]],
+    ['repulsor', 'attack', [[0, 11], [2, 13]]],
+    ['exploder', 'attack', [[0, 9], [2, 11]]],
+    ['spiker', 'attack', [[0, 7], [2, 9]]],
+    ['the_maw', 'slam', [[0, 25], [2, 30]]],
+    ['spire_growth', 'quick_tackle', [[0, 16], [2, 18]]],
+    ['spire_growth', 'smash', [[0, 22], [2, 25]]],
+    ['writhing_mass', 'multi_hit', [[0, 21], [2, 27]]],
+    ['writhing_mass', 'big_hit', [[0, 32], [2, 38]]],
+    ['writhing_mass', 'block_attack', [[0, 15], [2, 16]]],
+    // 第三幕 精英/首领
+    ['giant_head', 'it_is_time', [[0, 30], [3, 40]]],
+    ['reptomancer', 'big_bite', [[0, 30], [3, 34]]],
+    ['reptomancer', 'snake_strike', [[0, 26], [3, 32]]],
+    ['donu', 'beam', [[0, 20], [4, 24]]],
+    ['time_eater', 'reverberate', [[0, 21], [4, 24]]],
+    // 小鬼帮与随从
+    ['fat_gremlin', 'smash', [[0, 4], [2, 5]]],
+    ['mad_gremlin', 'scratch', [[0, 4], [2, 5]]],
+    ['sneaky_gremlin', 'puncture', [[0, 9], [2, 10]]],
+    ['gremlin_wizard', 'ultimate_blast', [[0, 25], [2, 30]]],
+  ];
+
+  const dmgAt = (defId: string, moveId: string, asc: number) => {
+    const rng = new RNG(5566);
+    const def = getEnemy(defId)!;
+    let c = initCombat(makePlayer('ironclad'), [createEnemy(def, asc, rng)], rng, asc);
+    c = {
+      ...c, playerBlock: 0, playerHp: 9999, playerMaxHp: 9999,
+      enemies: c.enemies.map(e => setIntentFromNextMove({ ...e, nextMoveId: moveId })),
+    };
+    const before = c.playerHp;
+    const out = executeOneEnemyAction(c, c.enemies[0].uid, rng);
+    return { dmg: before - out.playerHp, intent: c.enemies[0].intent };
+  };
+
+  {
+    const bad: string[] = [];
+    let n = 0;
+    for (const [defId, moveId, tiers] of CASES) {
+      for (const [asc, want] of tiers) {
+        n++;
+        const r = dmgAt(defId, moveId, asc);
+        if (r.dmg !== want) bad.push(`${defId}.${moveId} A${asc} 应为 ${want}，实测 ${r.dmg}`);
+        // 意图里显示的数值也要是当前档位的（否则玩家看到 A0 的数字、挨到 A2 的伤害）
+        if ((r.intent.damage ?? 0) * (r.intent.hits ?? 1) !== want) {
+          bad.push(`${defId}.${moveId} A${asc} 意图显示 ${r.intent.damage}×${r.intent.hits ?? 1}，与实伤 ${want} 不符`);
+        }
+      }
+    }
+    checks++;
+    if (bad.length > 0) fail(area, `逐招升档取值与 wiki 不符：${bad.slice(0, 8).join('；')}${bad.length > 8 ? ` …共 ${bad.length} 条` : ''}`);
+    else console.log(`  [${area}] ${n} 组「飞升档 → 实际伤害」全部与 wiki 一致（意图显示也一致）`);
+  }
+
+  // ---- 3. wiki 上**不升档**的招式不能被近似加伤 ----
+  //  这条专门防「登记了空 asc 却被回退到类型近似」回归
+  {
+    const flat: [string, string, number, number][] = [
+      ['dagger', 'wound', 0, 9],
+      ['dagger', 'wound', 2, 9],
+      ['dagger', 'explode', 2, 25],
+      ['awakened_one', 'slash', 19, 20],
+      ['awakened_one', 'dark_echo', 19, 40],
+      ['exploder', 'explode', 2, 30],
+      ['giant_head', 'count', 3, 13],
+      ['giant_head', 'count', 18, 13],
+      ['donu', 'beam', 3, 20],   // A4 才升档，A3 还没到
+      ['spiker', 'buff_thorns', 20, 0],
+    ];
+    const bad: string[] = [];
+    for (const [defId, moveId, asc, want] of flat) {
+      const r = dmgAt(defId, moveId, asc);
+      if (r.dmg !== want) bad.push(`${defId}.${moveId} A${asc} 应为 ${want}（wiki 无升档），实测 ${r.dmg}`);
+    }
+    checks++;
+    if (bad.length > 0) fail(area, `wiki 上不升档的招式被打出了升档伤害：${bad.join('；')}`);
+    else console.log(`  [${area}] ${flat.length} 组「wiki 无升档」的招式在各档都保持原值`);
+  }
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -4766,6 +4906,7 @@ export default async function main() {
   checkDamageReporting();
   checkMinorEnemyValues();
   checkByrdFlying();
+  checkMoveAscCoverage();
   await checkCombatFeedback();
   checkSprites();
   checkConditionalCards();

@@ -32,6 +32,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           strength: 3,
           description: '获得 3 层仪式（每回合结束获得 3 点力量）。',
         },
+        asc: { normal: { strength: 4 }, hard: { strength: 5 } },
       },
       {
         id: 'dark_strike',
@@ -41,6 +42,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 5,
           description: '造成 5 点伤害。',
         },
+        asc: {},
       },
     ],
   },
@@ -64,6 +66,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 9,
           description: '造成 9 点伤害。',
         },
+        asc: { normal: { damage: 12 } },
       },
       {
         id: 'thrash',
@@ -74,6 +77,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           block: 5,
           description: '造成 5 点伤害，获得 5 点格挡。',
         },
+        asc: {},
       },
       {
         id: 'bellow',
@@ -84,6 +88,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           block: 6,
           description: '获得 3 点力量和 6 点格挡。',
         },
+        asc: { normal: { strength: 4 }, hard: { strength: 5, block: 9 } },
       },
     ],
   },
@@ -108,6 +113,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 7,
           description: '造成 7 点伤害，将 1 张「黏糊」洗入弃牌堆。',
         },
+        asc: { normal: { damage: 8 } },
         custom: 'acid_slime_corrosive_spit',
       },
       {
@@ -118,6 +124,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 10,
           description: '造成 10 点伤害。',
         },
+        asc: { normal: { damage: 12 } },
       },
       {
         id: 'lick',
@@ -127,6 +134,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           weak: 1,
           description: '给予 1 层虚弱。',
         },
+        asc: {},
       },
     ],
   },
@@ -150,6 +158,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 8,
           description: '造成 8 点伤害，将 1 张「黏糊」洗入弃牌堆。',
         },
+        asc: { normal: { damage: 10 } },
         custom: 'spike_slime_flame_tackle',
       },
       {
@@ -160,6 +169,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           frail: 1,
           description: '给予 1 层沉重。',
         },
+        asc: {},
       },
     ],
   },
@@ -186,6 +196,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 5,
           description: '造成 5 点伤害。',
         },
+        asc: { normal: { damage: 6 } },
       },
     ],
   },
@@ -206,6 +217,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           weak: 1,
           description: '给予 1 层虚弱。',
         },
+        asc: {},
       },
       {
         id: 'tackle',
@@ -215,6 +227,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 3,
           description: '造成 3 点伤害。',
         },
+        asc: { normal: { damage: 4 } },
       },
     ],
   },
@@ -237,22 +250,26 @@ const ACT1_ENEMIES: EnemyDef[] = [
         id: 'mug',
         name: '抢夺',
         intent: { type: 'attack', damage: 10, description: '造成 10 点伤害并窃取 15 金币。' },
+        asc: { normal: { damage: 11 } },
         custom: 'thief_mug',
       },
       {
         id: 'lunge',
         name: '猛冲',
         intent: { type: 'attack', damage: 12, description: '造成 12 点伤害。' },
+        asc: { normal: { damage: 14 } },
       },
       {
         id: 'smoke_bomb',
         name: '烟雾弹',
         intent: { type: 'defend', block: 6, description: '获得 6 点格挡。' },
+        asc: {},
       },
       {
         id: 'escape',
         name: '逃跑',
         intent: { type: 'unknown', description: '带着窃取的金币逃离战斗。' },
+        asc: {},
         custom: 'thief_escape',
       },
     ],
@@ -271,11 +288,14 @@ const ACT1_ENEMIES: EnemyDef[] = [
       {
         id: 'bite',
         name: '撕咬',
+        // wiki: Deals N damage. N = Number between (5-7;{{Asc|2|6-8}}), chosen at the start of combat.
         intent: {
           type: 'attack',
           damage: 5,
-          description: '造成 5-7 点伤害（战斗开始时随机确定 D）。',
+          description: '造成 5-7 点伤害（战斗开始时随机确定）。',
         },
+        randomDamage: [5, 7],
+        ascRandomDamage: { normal: [6, 8] },
       },
       {
         id: 'spit_web',
@@ -285,6 +305,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           weak: 2,
           description: '给予 2 层虚弱。',
         },
+        asc: {},
       },
     ],
   },
@@ -302,11 +323,14 @@ const ACT1_ENEMIES: EnemyDef[] = [
       {
         id: 'bite',
         name: '撕咬',
+        // wiki: Deals N damage. N = Number between (5-7;{{Asc|2|6-8}}), chosen at the start of combat.
         intent: {
           type: 'attack',
           damage: 5,
-          description: '造成 5-7 点伤害（战斗开始时随机确定 D）。',
+          description: '造成 5-7 点伤害（战斗开始时随机确定）。',
         },
+        randomDamage: [5, 7],
+        ascRandomDamage: { normal: [6, 8] },
       },
       {
         id: 'grow',
@@ -316,6 +340,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           strength: 3,
           description: '获得 3 点力量。',
         },
+        asc: { hard: { strength: 4 } },
       },
     ],
   },
@@ -339,6 +364,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 5,
           description: '造成 5 点伤害。',
         },
+        asc: {},
       },
       {
         id: 'grow',
@@ -348,6 +374,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           strength: 3,
           description: '获得 3 点力量。',
         },
+        asc: { normal: { strength: 4 }, hard: { strength: 5 } },
       },
     ],
   },
@@ -370,6 +397,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 10,
           description: '造成 10 点伤害。',
         },
+        asc: { normal: { damage: 13 } },
       },
       {
         id: 'rake',
@@ -380,6 +408,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           weak: 1,
           description: '造成 5 点伤害，给予 1 层虚弱。',
         },
+        asc: { normal: { damage: 8 }, hard: { damage: 8, weak: 2 } },
       },
     ],
   },
@@ -403,6 +432,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 11,
           description: '造成 11 点伤害。',
         },
+        asc: { normal: { damage: 14 } },
       },
       {
         id: 'scrape',
@@ -413,6 +443,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           vulnerable: 1,
           description: '造成 6 点伤害，给予 1 层易伤。',
         },
+        asc: { normal: { damage: 9 }, hard: { damage: 9, vulnerable: 2 } },
       },
       {
         id: 'entangle',
@@ -421,6 +452,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           type: 'debuff',
           description: '给予 1 层缠绕（本回合不能打出攻击牌）。',
         },
+        asc: {},
         custom: 'red_slaver_entangle',
       },
     ],
@@ -449,6 +481,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           type: 'buff',
           description: '获得 2 层激怒（玩家打出技能牌时，获得 1 点力量）。',
         },
+        asc: { hard: { count: 3 } },
         custom: 'gremlin_nob_enrage',
       },
       {
@@ -459,6 +492,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 11,
           description: '造成 11 点伤害。',
         },
+        asc: { normal: { damage: 16 } },
       },
       {
         id: 'skull_bash',
@@ -469,6 +503,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           vulnerable: 2,
           description: '造成 5 点伤害，给予 2 层易伤。',
         },
+        asc: { normal: { damage: 8 } },
       },
     ],
   },
@@ -494,6 +529,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           block: 8,
           description: '沉睡中，每回合获得 8 点格挡（金属化）。3 回合后自动苏醒；若受到 HP 伤害则提前苏醒并被眩晕 1 回合。',
         },
+        asc: {},
         custom: 'lagavulin_sleep',
       },
       {
@@ -504,6 +540,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 15,
           description: '造成 15 点伤害。',
         },
+        asc: { normal: { damage: 20 } },
       },
       {
         id: 'siphon_soul',
@@ -514,6 +551,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           strength: -1,
           description: '吸取玩家 1 点敏捷，再吸取 1 点力量。',
         },
+        asc: { hard: { strength: -2, dexterity: -2 } },
       },
     ],
   },
@@ -547,6 +585,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 7,
           description: '造成 7 点伤害。',
         },
+        asc: { normal: { damage: 10 } },
       },
       {
         id: 'bolt',
@@ -590,6 +629,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 11,
           description: '造成 11 点伤害，将 2 张「黏糊」洗入弃牌堆。',
         },
+        asc: { normal: { damage: 12 } },
         custom: 'acid_slime_corrosive_spit_l',
       },
       {
@@ -600,6 +640,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 16,
           description: '造成 16 点伤害。',
         },
+        asc: { normal: { damage: 18 } },
       },
       {
         id: 'lick',
@@ -609,6 +650,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           weak: 2,
           description: '给予 2 层虚弱。',
         },
+        asc: { hard: { frail: 3 } },
       },
     ],
   },
@@ -632,6 +674,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 16,
           description: '造成 16 点伤害，将 2 张「黏糊」洗入弃牌堆。',
         },
+        asc: { normal: { damage: 18 } },
         custom: 'spike_slime_flame_tackle_l',
       },
       {
@@ -642,6 +685,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           frail: 2,
           description: '给予 2 层脆弱。',
         },
+        asc: { hard: { frail: 3 } },
       },
     ],
   },
@@ -673,6 +717,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           type: 'debuff',
           description: '将 3 张「黏糊」状态牌洗入弃牌堆。',
         },
+        asc: { hard: { count: 5 } },
         custom: 'slime_boss_goop_spray',
       },
       {
@@ -682,6 +727,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           type: 'buff',
           description: '蓄力中（本回合无效果），下回合将使用「猛砸」。',
         },
+        asc: {},
         custom: 'slime_boss_preparing',
       },
       {
@@ -692,6 +738,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 29,
           description: '造成 29 点伤害。',
         },
+        asc: { normal: { damage: 38 } },
       },
     ],
   },
@@ -716,6 +763,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           type: 'buff',
           description: '激活（第 1 回合无动作，第 2 回合开始使用「分割」）。',
         },
+        asc: {},
         custom: 'hexaghost_activate',
       },
       {
@@ -728,6 +776,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           multiplier: 1,
           description: '造成 6×(玩家当前 HP÷12，向上取整) 伤害。',
         },
+        asc: {},
         custom: 'hexaghost_divider',
       },
       {
@@ -738,6 +787,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 5,
           description: '造成 5 点伤害，将 1 张「燃烧」洗入弃牌堆。',
         },
+        asc: { hard: { count: 2 } },
         custom: 'hexaghost_sear',
       },
       {
@@ -750,6 +800,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           multiplier: 2,
           description: '造成 5×2 伤害。',
         },
+        asc: { normal: { damage: 6 } },
       },
       {
         id: 'inflame',
@@ -760,6 +811,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           block: 12,
           description: '获得 2 点力量和 12 点格挡。',
         },
+        asc: { hard: { strength: 3 } },
       },
       {
         id: 'inferno',
@@ -771,6 +823,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           multiplier: 6,
           description: '造成 2×6 伤害，将 3 张「燃烧」洗入弃牌堆，并升级所有「燃烧」。',
         },
+        asc: { normal: { damage: 3 } },
         custom: 'hexaghost_inferno',
       },
     ],
@@ -799,6 +852,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           block: 9,
           description: '获得 9 点格挡。',
         },
+        asc: {},
       },
       {
         id: 'fierce_bash',
@@ -808,6 +862,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 27,
           description: '造成 27 点伤害。',
         },
+        asc: { normal: { damage: 36 } },
       },
       {
         id: 'vent_steam',
@@ -818,6 +873,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           vulnerable: 2,
           description: '给予 2 层虚弱和 2 层易伤。',
         },
+        asc: {},
       },
       {
         id: 'whirlwind',
@@ -829,6 +885,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           multiplier: 4,
           description: '造成 5×4 伤害。',
         },
+        asc: {},
       },
       // 防御模式 (Defensive Mode)
       {
@@ -839,6 +896,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           block: 20,
           description: '切换至防御模式，立即获得 20 点格挡和 3 层尖锐外皮。',
         },
+        asc: {},
         custom: 'guardian_defensive_mode',
       },
       {
@@ -849,6 +907,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           damage: 7,
           description: '造成 7 点伤害。',
         },
+        asc: { normal: { damage: 10 } },
       },
       {
         id: 'twin_slam',
@@ -860,6 +919,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
           multiplier: 2,
           description: '造成 8×2 伤害，移除尖锐外皮并切换回攻击模式。',
         },
+        asc: {},
         custom: 'guardian_twin_slam',
       },
     ],

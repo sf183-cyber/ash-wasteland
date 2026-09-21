@@ -1,4 +1,7 @@
-import type { CombatState, EnemyDef, EnemyInstance, EnemyMove, EnemyStartBuffs, CardInstance, BuffStack } from '../../types';
+import type {
+  CombatState, EnemyDef, EnemyInstance, EnemyMove, EnemyStartBuffs,
+  AscMoveValues, CardInstance, BuffStack,
+} from '../../types';
 import { RNG } from '../../rng';
 import {
   applyBuff, getBuff, setBuff, hasBuff, tryArtifact,
@@ -51,11 +54,14 @@ export function moveAscOverride(
   move: EnemyMove | undefined,
   kind: EnemyKind,
   ascension: number,
-): { damage?: number; block?: number; strength?: number; count?: number; hits?: number } | null {
+): AscMoveValues | null {
   if (!move?.asc) return null;
   const mods = getAscensionMods(ascension);
-  if (mods.harderMoves[kind]) return move.asc.hard ?? move.asc.normal ?? null;
-  if (mods.damageBonus[kind] > 0) return move.asc.normal ?? null;
+  // 注意：这里回退的是 `?? {}` 而不是 `?? null` —— 
+  // 招式写了 asc（哪怕空对象）就等于「逐招登记过」，调用方据此**不再回退类型近似**。
+  // 空对象 = 该档不改任何数值（例：鸟的啄击只覆盖段数，伤害本来就不变）。
+  if (mods.harderMoves[kind]) return move.asc.hard ?? move.asc.normal ?? {};
+  if (mods.damageBonus[kind] > 0) return move.asc.normal ?? {};
   return null;
 }
 
@@ -548,13 +554,27 @@ export function setIntentFromNextMove(enemy: EnemyInstance): EnemyInstance {
     intent.damage = rolled;
     intent.description = `造成 ${rolled} 点伤害（开局随机确定）。`;
   }
-  // 逐招飞升的**段数**覆盖（如鸟的啄击 A2+ 从 1×5 变 1×6）：意图里也要显示对，
-  // 否则玩家看到的段数与实际不符。档位从实例上读（createEnemy 写入的 ascension）。
-  const hitsOv = moveAscOverride(move, enemyKindOf(enemy.def), enemy.ascension ?? 0);
-  if (hitsOv?.hits !== undefined) {
-    intent.hits = hitsOv.hits;
+  // 逐招飞升覆盖：意图里显示的**伤害 / 段数 / 格挡**都要是**当前档位的值** ——
+  // 否则 A2 的玩家看到 A0 的数字、却挨到 A2 的伤害。
+  // 这也是「有逐招数据的招式不吃类型近似」的前提：值已经在这里换好了。
+  // （档位从实例上读 —— createEnemy 写入的 ascension。）
+  const moveOv = moveAscOverride(move, enemyKindOf(enemy.def), enemy.ascension ?? 0);
+  if (moveOv?.damage !== undefined) intent.damage = moveOv.damage;
+  if (moveOv?.block !== undefined) intent.block = moveOv.block;
+  // ⚠️ strength/dexterity 只在**没有 custom 的招式**上覆盖：
+  //    由 custom 负责数字的招式（鼓舞 / 激怒 / 防御模式…）自己会读 asc，
+  //    这里再改一遍会让它算两次（实测鼓舞 A3 变成 8 而不是 4）。
+  if (!move.custom) {
+    if (moveOv?.strength !== undefined) intent.strength = moveOv.strength;
+    if (moveOv?.dexterity !== undefined) intent.dexterity = moveOv.dexterity;
+  }
+  if (moveOv?.weak !== undefined) intent.weak = moveOv.weak;
+  if (moveOv?.vulnerable !== undefined) intent.vulnerable = moveOv.vulnerable;
+  if (moveOv?.frail !== undefined) intent.frail = moveOv.frail;
+  if (moveOv?.hits !== undefined) {
+    intent.hits = moveOv.hits;
     if (intent.multiplier !== undefined) {
-      intent.description = `造成 ${intent.damage}×${hitsOv.hits} 伤害。`;
+      intent.description = `造成 ${intent.damage}×${moveOv.hits} 伤害。`;
     }
   }
   // 少数招式的数值随回合数变化，数据里只能写基准值，这里按回合数改成实数
@@ -568,8 +588,9 @@ export function setIntentFromNextMove(enemy: EnemyInstance): EnemyInstance {
       break;
     }
     case 'transient:attack': {
-      // 20 + 回合数×10（A2+ 的 +10 由 EnemyDef.ascDamageBonus 追加）
-      intent.damage = 20 + turn * 10;
+      // wiki: Deals (20+N;{{Asc|2|30+N}}) damage，N = 回合数 × 10
+      // 上面的 asc 覆盖已把基准换成 20（A0）/ 30（A2+），这里只叠加随回合增长的部分。
+      intent.damage = (intent.damage ?? 20) + turn * 10;
       intent.description = `造成 ${intent.damage} 点伤害（每回合 +10）。`;
       break;
     }
@@ -920,10 +941,16 @@ function applyEnemyMoveCustom(
       newState = addStatusCardsToPlayer(newState, 'slimed', 3, log);
       break;
 
-    case 'gremlin_nob_enrage':
-      e = { ...e, buffs: applyBuff(e.buffs, 'enrage', 2) };
-      log.push({ text: `${e.def.name} 获得 2 层激怒`, type: 'buff' });
+    case 'gremlin_nob_enrage': {
+      // wiki: Gains (2;{{Asc|18|3}}) Enrage —— 逐招数值走 EnemyMove.asc 的 count
+      const ov = moveAscOverride(
+        e.def.moves.find(m => m.id === e.nextMoveId), enemyKindOf(e.def), newState.ascension,
+      );
+      const amount = ov?.count ?? 2;
+      e = { ...e, buffs: applyBuff(e.buffs, 'enrage', amount) };
+      log.push({ text: `${e.def.name} 获得 ${amount} 层激怒`, type: 'buff' });
       break;
+    }
 
     case 'slime_boss_preparing':
     case 'hexaghost_activate':
@@ -1466,23 +1493,20 @@ export function executeEnemyTurn(
   // 攻击（注意：连击意图是 'debuff_attack' / 'attack_defend' 这类组合类型，
   // 原先用 startsWith('attack') 判断，导致「造成 X 伤害并附加 debuff」的招式完全不掉血）
   if (intent.type.includes('attack') && intent.damage) {
-    // 飞升伤害：**逐招覆盖优先**（move.asc），没有逐招数据时才回退到
-    // 「按敌人类型统一 +1/+2」的近似加成（见 engine/ascension.ts 的说明）。
+    // 飞升伤害：**单一口径** —— 只要这招有逐招数据（`move.asc` 或开局随机伤害），
+    // 伤害就完全由意图里的值决定，不吃「按敌人类型 +1/+2」的近似
+    //（那个近似只留给「数据层还没逐招登记的招式」，见 engine/ascension.ts）。
+    // 关键点：有逐招数据的招式，其 `intent.damage` 已在 setIntentFromNextMove 里
+    // 换成了**当前档位的绝对值**，所以这里再加任何东西都会算两遍。
+    // 「有数据但没写 damage」= 这招的升档不改伤害（例：鸟的啄击只覆盖段数）。
     const usedMove = e.def.moves.find(m => m.id === e.nextMoveId);
     const ascOv = moveAscOverride(usedMove, enemyKindOf(e.def), newState.ascension);
-    // 开局随机伤害的招式（暗灵·啃咬）：范围本身已按飞升档选取，**不能再叠成**，
-    // 否则 A2+ 会在 9-13 上再加 1。
     const isRolled = usedMove?.randomDamage !== undefined
       && e.rolledDamage?.[usedMove.id] !== undefined;
-    // ⚠️ 只要这招**有逐招数据**，伤害就以逐招为准 —— 没写 damage 等于「这招的升档不改伤害」，
-    //    绝不能再回退到「按类型 +1」。鸟的啄击只覆盖了段数（asc.normal.hits），
-    //    若这里回退，A2 就会变成 6 段 ×2 = 12 而不是 6 段 ×1 = 6。
-    const ascDmgBonus = isRolled
+    const ascDmgBonus = (ascOv || isRolled)
       ? 0
-      : ascOv
-        ? (ascOv.damage ?? intent.damage) - intent.damage
-        : (e.def.ascDamageBonus
-          ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)]);
+      : (e.def.ascDamageBonus
+        ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)]);
     // 段数：逐招覆盖优先（鸟的啄击 A2+ 由 5 段变 6 段）
     const hits = ascOv?.hits ?? intent.hits ?? 1;
     const stanceMult = getStanceDamageMultiplier(newState.stance, 'enemy');

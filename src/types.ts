@@ -279,6 +279,25 @@ export interface EnemyIntent {
 }
 
 // 敌人 AI 移动模式
+/** 逐招在某一飞升档下的**绝对值**（不是增量）。空对象 = 登记过但该档不改数值。 */
+export interface AscMoveValues {
+  damage?: number;
+  /** 格挡（守护者·充能 / 百夫长·保护 / 时间吞噬者·涟漪…） */
+  block?: number;
+  /** 自身获得的力量（啼叫 / 咆哮 / 嘟囔…；负数 = 吸取玩家的力量） */
+  strength?: number;
+  /** 敏捷（拉加瓦林·吸魂：A18 由 -1 变 -2） */
+  dexterity?: number;
+  /** 「往牌堆塞 N 张状态牌」的 N（茫然 / 黏糊 / 伤口 / 燃烧…） */
+  count?: number;
+  /** 攻击段数（鸟的啄击 A2+ 由 5 段变 6 段） */
+  hits?: number;
+  /** 给玩家的负面状态层数 */
+  weak?: number;
+  vulnerable?: number;
+  frail?: number;
+}
+
 export interface EnemyMove {
   id: string;
   name: string;             // 招式名
@@ -297,8 +316,8 @@ export interface EnemyMove {
    * 数值来源：slaythespire.wiki.gg 对应敌人页的 `{{Asc|N}}` 标注。
    */
   asc?: {
-    normal?: { damage?: number; block?: number; strength?: number; count?: number; hits?: number };
-    hard?: { damage?: number; block?: number; strength?: number; count?: number; hits?: number };
+    normal?: AscMoveValues;
+    hard?: AscMoveValues;
   };
   /**
    * 开局随机伤害（暗灵·啃咬）：N 在**战斗开始时**抽一次，整场不变。

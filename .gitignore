@@ -10,6 +10,7 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+dist-release
 *.local
 
 # 过程性产物一律写到工作区 .workbuddy/ 下，项目目录不留中间文件

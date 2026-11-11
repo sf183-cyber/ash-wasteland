@@ -1,0 +1,68 @@
+灰烬荒原 —— 血誓者之途
+====================================
+
+
+【方法一】双击 START.bat（最省事）
+------------------------------------
+
+1. 解压整个文件夹（不要只拖出 index.html）
+2. 双击 START.bat
+3. 浏览器会自动打开 http://localhost:8765/
+4. 玩的时候别关那个黑色命令行窗口，关了就断开了
+
+底下的 START.bat 需要本机装有 Python 3。
+如果没装，脚本会提示你去 python.org 下载（安装时记得勾选 Add Python to PATH）。
+
+
+【方法二】如果 START.bat 不见了，或者被安全软件删了
+----------------------------------------------------
+
+有些安全软件（360、火绒、Windows Defender）会把 .bat 文件当可疑程序
+直接隔离掉。遇到这种情况不用慌，手动起一次服务器就行：
+
+1. 在解压出来的文件夹里，地址栏输入 cmd 回车
+   （或者按住 Shift 右键 → 在此处打开 PowerShell 窗口）
+2. 输入下面这行，回车：
+
+       python -m http.server 8765
+
+3. 打开浏览器，访问 http://localhost:8765/
+
+效果和双击 START.bat 完全一样。
+只有 python 这一个词，安全软件不会拦。
+
+
+【方法三】完全没有 Python
+--------------------------
+
+任选一种：
+  · 装一个 Python 3：https://www.python.org/downloads/
+  · 把整个文件夹拖进 https://app.netlify.com/drop （免费，几秒出链接）
+  · 用 VS Code 装 Live Server 插件，右键 index.html → Open with Live Server
+  · 用 Node 的话：npx serve .
+
+
+为什么不能直接双击 index.html
+------------------------------
+
+这是现代前端打包的通用限制，跟本项目无关：
+浏览器不允许 file:// 页面加载 ES module 脚本，会抛 CORS 错误、页面全白。
+必须走 http 协议访问，所以要有个本地服务器。双击 START.bat 就是帮你
+自动做这件事。
+
+同样的问题存在于几乎所有用 webpack / Vite / Rollup 打包的前端项目。
+
+
+操作
+----
+
+鼠标点击即可。具体按键与界面说明见游戏内的提示。
+
+
+说明
+----
+
+这是一个非商业的同人复刻项目，纯前端单机，无需联网。
+美术与数值参考自《杀戮尖塔》(Slay the Spire)，版权归原作者所有。
+
+仓库：https://github.com/sf183-cyber/ash-wasteland

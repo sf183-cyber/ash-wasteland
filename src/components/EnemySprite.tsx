@@ -1,230 +1,103 @@
 // 敌人站位组件 - 杀戮尖塔原版风格
 // 布局：顶部意图图标 + 立绘（大尺寸） + 下方血条 + buff 图标条
-import { useEffect, useState } from 'react';
-import { ANIM } from '../constants/anim';
-import type { EnemyInstance, BuffId, IntentType } from '../types';
+import { useLayoutEffect, useRef } from 'react';
+import { ANIM, ENEMY_ATTACK_POSE, ENEMY_IMPACT_POSE, HERO_POSES, lungeFrames, type BattleCue } from '../constants/anim';
+import type { EnemyInstance, IntentType } from '../types';
 import { PixelEnemy } from './PixelEnemy';
-import { BuffTooltip } from './BuffTooltip';
-import { getBuffInfo } from '../data/buffInfo';
-import { SwordIcon, ShieldIcon, ArrowUpIcon, ArrowDownIcon, FlameIcon, SkullIcon, QuestionIcon } from './Icons';
+import { CombatBlockBadge, CombatStatusBadge, CombatStatusRail } from './CombatStatus';
+import type { CombatGlyphName } from './CombatGlyph';
+import type { StatusTone } from '../data/combatStatus';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { BattleImpact, type AttackImpact } from './BattleEffects';
+import { prefersReducedBattleMotion } from '../utils/combatMotion';
 
-// 获取 buff 简称（图标上显示的单字）
-function getBuffLabel(id: BuffId): string {
-  const info = getBuffInfo(id);
-  return info.name.charAt(0);
-}
-
-// 获取 buff 颜色
-function getBuffColor(id: BuffId): string {
-  return getBuffInfo(id).isDebuff ? '#a32633' : '#3a8a4a';
-}
+const intentLabels: Record<IntentType, string> = {
+  attack: '攻击', attack_defend: '攻击与防御', attack_buff: '攻击与增益', attack_debuff: '攻击与减益',
+  buff_attack: '增益与攻击', debuff_attack: '减益与攻击',
+  defend: '防御', defend_buff: '防御与增益', defend_debuff: '防御与减益',
+  buff: '增益', debuff: '减益', unknown: '未知', sleep: '沉睡', stun: '眩晕', escape: '逃跑', summon: '召唤',
+};
 
 interface EnemySpriteProps {
   enemy: EnemyInstance;
   onClick?: () => void;
   isTargetable?: boolean;
-  isHit?: boolean;
-  isActing?: boolean;
+  motion?: BattleCue;
   size?: number;
-  slashEffect?: number; // 刀光特效触发时间戳，变化即触发
+  impact?: AttackImpact;
   damagePopups?: { id: number; text: string; color: string; crit: boolean }[]; // 伤害/状态飘字
+  projection?: { damage: number; blocked: number; lethal: boolean };
+  attackIntent?: { damage: number; hits: number };
   /** 击败残影：只渲染立绘并播放淡出消散，不显示意图/血条/名称/buff */
   isDying?: boolean;
 }
 
-export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, size = 140, slashEffect, damagePopups = [], isDying }: EnemySpriteProps) {
+export function EnemySprite({ enemy, onClick, isTargetable, motion, size = 140, impact, damagePopups = [], projection, attackIntent, isDying }: EnemySpriteProps) {
   const isMobile = useIsMobile();
   const hpPercent = Math.max(0, (enemy.currentHp / enemy.maxHp) * 100);
   const isLowHp = hpPercent < 30;
 
   // 从意图中提取伤害值
-  const intentDamage = enemy.intent.damage ?? 0;
-  const intentColor = getIntentColor(enemy.intent.type);
+  const intentValue = attackIntent ? String(attackIntent.damage) + (attackIntent.hits > 1 ? '×' + attackIntent.hits : '') : null;
+  const intentLabel = intentLabels[enemy.intent.type];
+  const visual = getIntentBadge(enemy.intent.type);
+  const actorRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!motion || isDying || prefersReducedBattleMotion()) return;
+    const duration = ANIM.enemyActionLeadMs + 200;
+    const frames = motion.approach ? lungeFrames(motion.approach, ANIM.enemyActionLeadMs / duration)
+      : motion.style === 'melee' ? ENEMY_ATTACK_POSE : HERO_POSES[motion.style === 'projectile' ? 'cast' : motion.kind];
+    const anim = actorRef.current?.animate(frames, { duration });
+    return () => anim?.cancel();
+  }, [motion, isDying]);
 
-  // 刀光特效触发控制
-  const [showSlash, setShowSlash] = useState(false);
-  useEffect(() => {
-    if (slashEffect && slashEffect > 0) {
-      setShowSlash(true);
-      const t = setTimeout(() => setShowSlash(false), ANIM.enemySlashMs);
-      return () => clearTimeout(t);
-    }
-  }, [slashEffect]);
-
-  // 残影：只留立绘 + 消散动画，其余战斗 UI（意图/血条/名称/buff）一律不渲染
-  if (isDying) {
-    return (
-      <div className="relative flex flex-col items-center pointer-events-none" aria-hidden>
-        <div className="relative enemy-dying">
-          <PixelEnemy type={enemy.def.id} size={size} />
-          {/* 脚下升起的余烬 */}
-          {[0, 1, 2].map(i => (
-            <div
-              key={i}
-              className="absolute rounded-full enemy-dying-embers"
-              style={{
-                left: `${30 + i * 20}%`,
-                bottom: '8%',
-                width: `${5 - i}px`,
-                height: `${5 - i}px`,
-                backgroundColor: i === 1 ? '#ffd890' : '#e8622c',
-                boxShadow: '0 0 6px #ffb060',
-                animationDelay: `${i * 0.08}s`,
-              }}
-            />
-          ))}
-        </div>
-        {/* 占位：保持与存活敌人一致的高度，避免残影消失时布局跳动 */}
-        <div className="sts-hp-bar" style={{ marginTop: 8, visibility: 'hidden' }}>
-          <div className="sts-hp-fill" style={{ width: '100%' }} />
-          <div className="sts-hp-text">{enemy.currentHp} / {enemy.maxHp}</div>
-        </div>
-        <div className="mt-1 text-xs whitespace-nowrap" style={{ visibility: 'hidden' }}>
-          <span>{enemy.def.name}</span>
-        </div>
-      </div>
-    );
-  }
+  useLayoutEffect(() => {
+    if (!impact || isDying || prefersReducedBattleMotion()) return;
+    const recoil = actorRef.current?.animate(impact.blocked ? HERO_POSES.parry : ENEMY_IMPACT_POSE, { duration: ANIM.enemySlashMs });
+    return () => recoil?.cancel();
+  }, [impact, isDying]);
 
   return (
     <div
       onClick={onClick}
       className={`
-        flex flex-col items-center cursor-pointer transition-all duration-200 relative
-        ${isTargetable ? 'hover:scale-105' : ''}
+        ash-combat-enemy flex flex-col items-center transition-all duration-200 relative
+        ${isTargetable ? 'is-targetable' : ''}
       `}
+      data-dying={isDying || undefined}
+      data-rushing={!!motion?.approach || undefined}
+      aria-hidden={isDying || undefined}
       // 倒下的暗灵（生命链接待复活）仍留在敌人列表里，画成灰暗的「残骸」以区别于活着的敌人
       style={enemy.isDead ? { opacity: 0.45, filter: 'grayscale(0.75)' } : undefined}
     >
-      {/* 意图图标 - 顶部，hover 显示效果说明 */}
-      <div className="mb-2 relative group">
-        <div
-          className="sts-intent-badge"
-          style={{
-            borderColor: intentColor,
-            background: `${intentColor}33`,
-          }}
-        >
-          <IntentIcon intent={enemy.intent} />
-          {/* 伤害数值 */}
-          {intentDamage > 0 && (
-            <div className="sts-intent-damage">
-              {intentDamage}
-            </div>
-          )}
-        </div>
-        {/* 意图悬浮提示 */}
-        <div className="stance-tooltip" style={{ width: 200 }}>
-          <div className="stance-tooltip-title" style={{ color: intentColor }}>
-            {enemy.intent.type === 'attack' && '攻击'}
-            {enemy.intent.type === 'attack_defend' && '攻击+防御'}
-            {enemy.intent.type === 'attack_buff' && '攻击+增益'}
-            {enemy.intent.type === 'attack_debuff' && '攻击+减益'}
-            {enemy.intent.type === 'defend' && '防御'}
-            {enemy.intent.type === 'defend_buff' && '防御+增益'}
-            {enemy.intent.type === 'defend_debuff' && '防御+减益'}
-            {enemy.intent.type === 'buff' && '增益'}
-            {enemy.intent.type === 'debuff' && '减益'}
-            {enemy.intent.type === 'unknown' && '未知'}
-            {enemy.intent.type === 'sleep' && '沉睡'}
-            {enemy.intent.type === 'stun' && '眩晕'}
-            {enemy.intent.type === 'escape' && '逃跑'}
-          </div>
-          <div className="stance-tooltip-desc">{enemy.intent.description}</div>
-        </div>
+      <div className="ash-enemy-intent">
+        <CombatStatusBadge statusId={'intent-' + enemy.intent.type} kind="intent" category="敌人意图" label={intentLabel}
+          tone={visual.tone} glyph={visual.glyph} secondary={visual.secondary}
+          value={intentValue ?? enemy.intent.block} showLabel={intentValue === null && enemy.intent.block === undefined}
+          description={intentValue ? '按当前状态，攻击会造成 ' + intentValue + ' 点伤害（格挡前）。' : enemy.intent.description}
+          detail={intentValue && enemy.intent.block ? <span>同时获得 <strong>{enemy.intent.block}</strong> 格挡</span> : undefined}
+        />
       </div>
 
       {/* 敌人立绘 */}
       <div
-        className={`relative ${isTargetable ? 'ring-4 ring-ember/70 rounded-lg' : ''} ${isActing ? 'enemy-acting' : ''}`}
-        style={{
-          marginBottom: -10,
-          transform: isActing ? 'translateY(-8px) scale(1.08)' : 'none',
-          transition: 'transform 0.2s ease-out',
-          animation: showSlash ? 'enemy-hit-shake 0.45s ease-out' : undefined,
-        }}
+        className="ash-enemy-art relative"
+        data-enemy-uid={enemy.uid}
+        data-acting={motion?.style === 'projectile' ? 'attack' : motion?.kind}
+        data-action-style={motion?.style}
+        style={{ marginBottom: -10 }}
       >
-        <PixelEnemy
-          type={enemy.def.id}
-          size={size}
-          isHit={isHit}
-        />
+        <div ref={actorRef} className={'ash-enemy-actor' + (isDying ? ' enemy-dying' : '')}>
+          <PixelEnemy type={enemy.def.id} size={size} />
+          {motion?.approach && <i className="ash-lunge-trail" data-tone={motion.tone} data-direction="-1" key={motion.token} aria-hidden="true" />}
+        </div>
+        {motion && !motion.approach && <i className="ash-hero-motion-fx" key={motion.token} data-motion={motion.kind} data-style={motion.style} data-tone={motion.tone} aria-hidden="true" />}
+        {impact && <BattleImpact key={impact.token} impact={impact} />}
+        {isDying && <i className="ash-death-ash enemy-dying-embers" aria-hidden="true" />}
 
-        {/* 刀光斩击特效 */}
-        {showSlash && (
-          <>
-            {/* 主刀光 - 对角光弧 */}
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                animation: 'slash-sweep 0.45s ease-out forwards',
-              }}
-            >
-              <svg
-                className="absolute inset-0"
-                width={size}
-                height={size}
-                viewBox="0 0 100 100"
-                style={{ overflow: 'visible' }}
-              >
-                <defs>
-                  <linearGradient id={`slash-grad-${enemy.uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
-                    <stop offset="50%" stopColor="#ffe6a8" stopOpacity="1" />
-                    <stop offset="100%" stopColor="#e8622c" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M 10,90 Q 50,40 90,10"
-                  stroke={`url(#slash-grad-${enemy.uid})`}
-                  strokeWidth="5"
-                  fill="none"
-                  strokeLinecap="round"
-                  style={{ filter: 'drop-shadow(0 0 4px #fff)' }}
-                />
-                <path
-                  d="M 15,85 Q 50,45 85,15"
-                  stroke="#ffffff"
-                  strokeWidth="2"
-                  fill="none"
-                  strokeLinecap="round"
-                  opacity="0.9"
-                />
-              </svg>
-            </div>
-            {/* 火花粒子 */}
-            {[...Array(6)].map((_, i) => (
-              <div
-                key={i}
-                className="absolute rounded-full pointer-events-none"
-                style={{
-                  left: '50%',
-                  top: '50%',
-                  width: '4px',
-                  height: '4px',
-                  backgroundColor: i % 2 === 0 ? '#ffd890' : '#fff',
-                  boxShadow: '0 0 6px #ffd890',
-                  animation: `ember-float ${0.4 + i * 0.05}s ease-out forwards`,
-                  animationDelay: `${i * 0.02}s`,
-                  transform: `rotate(${i * 60}deg) translateY(-${20 + i * 4}px)`,
-                }}
-              />
-            ))}
-          </>
-        )}
-
-        {/* 格挡盾牌 - 立绘右下角 */}
-        {enemy.block > 0 && (
-          <div
-            className="absolute"
-            style={{ right: -16, bottom: 32 }}
-          >
-            <div className="sts-block-shield">
-              <span>{enemy.block}</span>
-            </div>
-          </div>
-        )}
+        {isTargetable && <button type="button" className="ash-enemy-select" aria-label={'选择目标 ' + enemy.def.name}
+          onClick={event => { event.stopPropagation(); onClick?.(); }} />}
+        {enemy.block > 0 && <div className="ash-art-block" data-side="enemy"><CombatBlockBadge value={enemy.block} enemy /></div>}
 
         {/* 伤害/状态飘字层 - 立绘上方飘出 */}
         <div className="absolute inset-0 pointer-events-none overflow-visible">
@@ -249,6 +122,9 @@ export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, siz
           className="sts-hp-fill"
           style={{ width: `${hpPercent}%` }}
         />
+        {!!projection?.damage && (
+          <div className="ash-hp-forecast" style={{ left: (enemy.currentHp - projection.damage) / enemy.maxHp * 100 + '%', width: projection.damage / enemy.maxHp * 100 + '%' }} />
+        )}
         <div className="sts-hp-text">
           {enemy.currentHp} / {enemy.maxHp}
         </div>
@@ -270,88 +146,27 @@ export function EnemySprite({ enemy, onClick, isTargetable, isHit, isActing, siz
         <span className="truncate">{enemy.def.name}</span>
       </div>
 
-      {/* 意图描述 */}
-      {enemy.intent.description && !isMobile && (
-        <div className="text-[10px] text-parchment-dark mt-0.5 max-w-[140px] text-center leading-tight">
-          {enemy.intent.description}
+      {projection && (
+        <div className="ash-target-forecast" aria-label="预计直击伤害">
+          <span>{projection.lethal ? '可击倒' : '伤害 ' + projection.damage}</span>
+          {projection.blocked > 0 && <span>格挡 {projection.blocked}</span>}
         </div>
       )}
 
-      {/* buff/debuff 图标条 - 所有状态都用 BuffTooltip 显示 */}
-      {enemy.buffs.length > 0 && (
-        <div className="flex gap-1.5 mt-2 justify-center flex-wrap max-w-[160px]">
-          {enemy.buffs.map(buff => (
-            <BuffTooltip
-              key={buff.id}
-              buffId={buff.id}
-              amount={buff.amount}
-              label={getBuffLabel(buff.id)}
-              color={getBuffColor(buff.id)}
-            />
-          ))}
-        </div>
-      )}
+      <CombatStatusRail buffs={enemy.buffs} label={enemy.def.name + '状态'} />
     </div>
   );
 }
 
-function IntentIcon({ intent }: { intent: { type: IntentType } }) {
-  const color = getIntentColor(intent.type);
-  switch (intent.type) {
-    case 'attack':
-    case 'attack_defend':
-    case 'attack_buff':
-    case 'attack_debuff':
-    case 'debuff_attack':
-    case 'buff_attack':
-      return <SwordIcon size={20} color={color} />;
-    case 'defend':
-    case 'defend_buff':
-    case 'defend_debuff':
-      return <ShieldIcon size={20} color={color} />;
-    case 'buff':
-      return <ArrowUpIcon size={20} color={color} />;
-    case 'debuff':
-      return <ArrowDownIcon size={20} color={color} />;
-    case 'sleep':
-      return <SkullIcon size={20} color={color} />;
-    case 'stun':
-      return <QuestionIcon size={20} color={color} />;
-    case 'escape':
-      return <ArrowDownIcon size={20} color={color} />;
-    case 'unknown':
-      return <QuestionIcon size={20} color={color} />;
-    default:
-      return <FlameIcon size={20} color={color} />;
-  }
-}
-
-function getIntentColor(type: IntentType): string {
-  switch (type) {
-    case 'attack':
-    case 'attack_defend':
-    case 'attack_buff':
-    case 'attack_debuff':
-    case 'debuff_attack':
-    case 'buff_attack':
-      return '#a32633';
-    case 'defend':
-    case 'defend_buff':
-    case 'defend_debuff':
-      return '#3a6ea5';
-    case 'buff':
-      return '#c9a45c';
-    case 'debuff':
-      return '#7a5a8a';
-    case 'sleep':
-      return '#5a5a5a';
-    case 'stun':
-      return '#e8e0d4';
-    case 'escape':
-      return '#5a8a4a';
-    case 'unknown':
-      return '#b8ad9e';
-    default:
-      return '#e8e0d4';
-  }
+function getIntentBadge(type: IntentType): { glyph: CombatGlyphName; tone: StatusTone; secondary?: CombatGlyphName } {
+  const secondary = type.includes('debuff') ? 'drain' : type.includes('buff') ? 'might' : type.includes('defend') ? 'shield' : undefined;
+  if (type.includes('attack')) return { glyph: 'blade', tone: 'hazard', secondary };
+  if (type.startsWith('defend')) return { glyph: 'shield', tone: 'guard', secondary: type === 'defend' ? undefined : secondary };
+  if (type === 'buff') return { glyph: 'might', tone: 'boon' };
+  if (type === 'debuff') return { glyph: 'drain', tone: 'hazard' };
+  if (type === 'sleep') return { glyph: 'sleep', tone: 'neutral' };
+  if (type === 'stun') return { glyph: 'burst', tone: 'neutral' };
+  if (type === 'escape') return { glyph: 'exit', tone: 'neutral' };
+  if (type === 'summon') return { glyph: 'pin', tone: 'omen' };
+  return { glyph: 'question', tone: 'neutral' };
 }

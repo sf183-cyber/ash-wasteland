@@ -1,6 +1,6 @@
 # 灰烬荒原 — 血誓者之途
 
-《杀戮尖塔》的 1:1 复刻，纯前端单机，无后端、无额外运行依赖。
+纯前端单机爬塔卡牌构筑游戏。第一幕可以选择余烬炉区或盐雾水渠，四个角色分别拥有两种早期构筑方向。
 
 ## 技术栈
 
@@ -9,7 +9,6 @@ React 19 · TypeScript 6 · Vite 8 · Zustand 5 · Tailwind 4
 ## 本地运行
 
 ```bash
-npm install
 npm run dev        # 开发服务器
 npm run build      # 生产构建（tsc -b && vite build）
 npm run lint       # oxlint
@@ -22,11 +21,13 @@ npm run lint       # oxlint
 
 ```bash
 npm run sim        # 无头逻辑验证器：把 src/engine 与 src/store 直接拉到 Node 里驱动
+npm run sim:act1   # 四角色 × 24 个固定种子的第一幕完整跑局
 npm run ui:smoke   # 浏览器随机试玩（真人操作路径，收集运行时错误 + 截图）
 npm run ui:scenes  # 确定性场景验证（逐个面板/流程定点断言）
+npm run ui:act1    # 四种横屏视口的开局、续玩和战斗动作验证
 ```
 
-三个脚本的运行产物（编译缓存、截图）**不落在项目内**，统一写到工作区级的
+测试产物（编译缓存、截图）**不落在项目内**，统一写到工作区级的
 `<工作区根>/.workbuddy/<项目名>/` 下（`build/` 与 `shots/`）。
 
 `sim` 覆盖：全卡逐张实打、自动对战、敌人招式逐招实调、药水逐瓶实调、事件逐条选项实调、

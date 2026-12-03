@@ -374,17 +374,6 @@
   animation: enemy-death-embers 0.62s ease-out forwards;
 }
 
-/* 敌人回合横幅入场/出场 */
-@keyframes enemy-turn-banner {
-  0% { opacity: 0; transform: scale(0.7) translateY(-20px); }
-  20% { opacity: 1; transform: scale(1.1) translateY(0); }
-  80% { opacity: 1; transform: scale(1) translateY(0); }
-  100% { opacity: 0.85; transform: scale(1) translateY(0); }
-}
-.enemy-turn-banner {
-  animation: enemy-turn-banner 0.6s ease-out forwards;
-}
-
 /* 玩家受击闪屏 */
 @keyframes player-hit-flash {
   0% { opacity: 0; }
@@ -454,79 +443,15 @@
    ============================================================ */
 
 /* 能量球槽位 - 通用 */
-.sts-orb-slot {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  font-weight: bold;
-  position: relative;
-  transition: all 0.25s ease;
-}
 
 /* 空槽位 */
-.sts-orb-empty {
-  border: 1px dashed rgba(91, 111, 184, 0.35);
-  background: rgba(20, 25, 50, 0.4);
-  opacity: 0.5;
-}
 
 /* 已填充槽位 */
-.sts-orb-filled {
-  border: 2px solid;
-  background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.3), rgba(20, 25, 50, 0.7));
-  animation: orb-channel-in 0.4s ease-out;
-}
 
-@keyframes orb-channel-in {
-  0% {
-    transform: scale(0) rotate(-180deg);
-    opacity: 0;
-  }
-  60% {
-    transform: scale(1.3) rotate(20deg);
-    opacity: 1;
-  }
-  100% {
-    transform: scale(1) rotate(0);
-    opacity: 1;
-  }
-}
 
 /* 球内数值小标（被动/引发量） */
-.sts-orb-amount {
-  position: absolute;
-  bottom: -3px;
-  right: -3px;
-  font-size: 9px;
-  background: rgba(0, 0, 0, 0.85);
-  color: #fff;
-  border-radius: 6px;
-  padding: 0 3px;
-  min-width: 12px;
-  text-align: center;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  line-height: 1.3;
-}
 
 /* 集中值徽章 */
-.sts-focus-badge {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: linear-gradient(180deg, rgba(90, 158, 207, 0.25), rgba(58, 110, 165, 0.35));
-  border: 1px solid #5a9ecf;
-  color: #a8d8ff;
-  font-size: 11px;
-  line-height: 1.2;
-  text-shadow: 0 0 4px #5a9ecf;
-  box-shadow: 0 0 8px rgba(90, 158, 207, 0.4);
-}
 
 /* ============================================================
    姿态系统样式（观者）
@@ -557,66 +482,14 @@
 }
 
 /* 姿态徽章 */
-.sts-stance-badge {
-  display: inline-block;
-  padding: 2px 12px;
-  margin-top: 4px;
-  font-size: 12px;
-  font-weight: bold;
-  letter-spacing: 2px;
-  border: 1px solid;
-  border-radius: 12px;
-  font-family: var(--font-serif);
-  animation: stance-badge-in 0.4s ease-out;
-}
 
-@keyframes stance-badge-in {
-  0% {
-    transform: scale(0) translateY(-10px);
-    opacity: 0;
-  }
-  60% {
-    transform: scale(1.2) translateY(2px);
-  }
-  100% {
-    transform: scale(1) translateY(0);
-    opacity: 1;
-  }
-}
 
 /* ============================================================
    诵经计数器样式（观者）
    ============================================================ */
 
-.sts-mantra-bar {
-  position: relative;
-  width: 80px;
-  height: 12px;
-  background: rgba(20, 15, 30, 0.8);
-  border: 1px solid rgba(255, 215, 0, 0.5);
-  border-radius: 6px;
-  overflow: hidden;
-}
 
-.sts-mantra-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #b8860b 0%, #ffd700 50%, #fff4a8 100%);
-  border-radius: 6px;
-  transition: width 0.3s ease;
-  box-shadow: 0 0 6px rgba(255, 215, 0, 0.6);
-}
 
-.sts-mantra-text {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9px;
-  color: #fff;
-  font-weight: bold;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-}
 
 /* ============================================================
    伤害/状态飘字样式
@@ -704,9 +577,6 @@
   }
 }
 
-.sts-buff-icon {
-  animation: buff-pop-in 0.35s ease-out;
-}
 
 /* ============================================================
    杀戮尖塔原版风格样式 - 手绘风改造
@@ -1030,141 +900,25 @@
 }
 
 /* ---------- 格挡盾牌（原版蓝色） ---------- */
-.sts-block-shield {
-  width: 38px;
-  height: 42px;
-  background: linear-gradient(180deg, #5a9ecf 0%, #3a6ea5 50%, #2a4a6a 100%);
-  clip-path: polygon(50% 0%, 100% 18%, 100% 70%, 50% 100%, 0% 70%, 0% 18%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 2px solid #7ab8e0;
-  box-shadow: 0 0 8px rgba(58, 110, 165, 0.6), 0 2px 4px rgba(0, 0, 0, 0.5);
-}
 
-.sts-block-shield span {
-  color: #fff;
-  font-family: var(--font-serif);
-  font-weight: 700;
-  font-size: 16px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
-}
 
 /* ---------- 意图图标徽章 ---------- */
-.sts-intent-badge {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 2px solid;
-  box-shadow: 0 0 8px rgba(0, 0, 0, 0.6), 0 2px 4px rgba(0, 0, 0, 0.4);
-  position: relative;
-}
 
-.sts-intent-damage {
-  position: absolute;
-  bottom: -6px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: #1a0808;
-  border: 1px solid #c9a45c;
-  border-radius: 8px;
-  padding: 0 6px;
-  font-family: var(--font-serif);
-  font-weight: 700;
-  font-size: 12px;
-  color: #ffd890;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.8);
-  white-space: nowrap;
-}
 
 /* ---------- buff/debuff 图标 ---------- */
-.sts-buff-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  border: 1px solid;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-serif);
-  font-weight: 700;
-  font-size: 11px;
-  position: relative;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.6);
-}
 
-.sts-buff-stack {
-  position: absolute;
-  bottom: -2px;
-  right: -2px;
-  background: #1a0808;
-  border: 1px solid #c9a45c;
-  border-radius: 6px;
-  padding: 0 3px;
-  font-size: 9px;
-  color: #ffd890;
-  font-weight: 700;
-  min-width: 12px;
-  text-align: center;
-}
 
 /* Buff 提示框 */
-.buff-tooltip {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: 200px;
-  background: linear-gradient(180deg, #2a2520 0%, #151210 100%);
-  border: 2px solid;
-  border-radius: 8px;
-  padding: 8px 10px;
-  z-index: 100;
-  pointer-events: none;
-  box-shadow:
-    0 4px 16px rgba(0, 0, 0, 0.8),
-    inset 0 1px 0 rgba(201, 164, 92, 0.15);
-  animation: buff-tooltip-in 0.15s ease-out;
-}
 
 @keyframes buff-tooltip-in {
   from { opacity: 0; transform: translateX(-50%) translateY(4px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
-.buff-tooltip-title {
-  font-family: var(--font-serif);
-  font-weight: 700;
-  font-size: 13px;
-  margin-bottom: 4px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
-}
 
-.buff-tooltip-desc {
-  font-size: 11px;
-  line-height: 1.4;
-  color: #e8e0d4;
-  margin-bottom: 6px;
-}
 
-.buff-tooltip-type {
-  font-size: 10px;
-  font-weight: 700;
-  text-align: right;
-  letter-spacing: 1px;
-}
 
-.buff-tooltip-type.debuff {
-  color: #a32633;
-}
 
-.buff-tooltip-type.buff {
-  color: #3a8a4a;
-}
 
 /* 姿态提示框 — 鼠标悬停在姿态徽章上时显示 */
 .stance-tooltip {
@@ -1266,14 +1020,7 @@
   animation: sts-energy-pulse 2s ease-in-out infinite;
 }
 
-@keyframes sts-intent-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3px); }
-}
 
-.sts-intent-badge {
-  animation: sts-intent-bob 2s ease-in-out infinite;
-}
 
 @keyframes sts-low-hp-pulse {
   0%, 100% { box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6), 0 0 0 0 rgba(163, 38, 51, 0); }
@@ -1362,36 +1109,10 @@
   }
 
   /* ===== 格挡盾牌缩小 ===== */
-  .sts-block-shield {
-    width: 30px;
-    height: 34px;
-  }
-  .sts-block-shield span {
-    font-size: 13px;
-  }
 
   /* ===== 意图徽章缩小 ===== */
-  .sts-intent-badge {
-    width: 32px;
-    height: 32px;
-  }
-  .sts-intent-damage {
-    font-size: 10px;
-    padding: 0 5px;
-    bottom: -5px;
-  }
 
   /* ===== buff 图标缩小 ===== */
-  .sts-buff-icon {
-    width: 20px;
-    height: 20px;
-    font-size: 10px;
-  }
-  .sts-buff-stack {
-    font-size: 8px;
-    padding: 0 2px;
-    min-width: 10px;
-  }
 
   /* ===== 手牌容器缩小 ===== */
   .sts-hand-container {
@@ -1498,36 +1219,10 @@
    ============================================================ */
 @media (max-height: 500px) and (orientation: landscape) {
   /* 能量球槽位缩小（缺陷机器人） */
-  .sts-orb-slot {
-    width: 20px;
-    height: 20px;
-    font-size: 11px;
-  }
-  .sts-orb-amount {
-    font-size: 8px;
-    padding: 0 2px;
-    min-width: 10px;
-  }
-  .sts-focus-badge {
-    font-size: 9px;
-    padding: 1px 4px;
-  }
 
   /* 姿态徽章缩小（观者） */
-  .sts-stance-badge {
-    font-size: 10px;
-    padding: 1px 8px;
-    letter-spacing: 1px;
-  }
 
   /* 诵经计数器缩小 */
-  .sts-mantra-bar {
-    width: 60px;
-    height: 10px;
-  }
-  .sts-mantra-text {
-    font-size: 8px;
-  }
 
   /* 提升卡牌描述可读性 */
   .card-description {

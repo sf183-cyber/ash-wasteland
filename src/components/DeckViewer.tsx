@@ -1,3 +1,5 @@
+import { CardArtwork } from './Card';
+import { CARD_RARITIES, getCardPresentation } from '../data/cardArt';
 // 牌组查看器 - 杀戮尖塔原版风格模态面板
 // 显示牌组统计 + 按类型分组的卡牌列表
 import { useState, useMemo } from 'react';
@@ -25,13 +27,6 @@ const typeColors: Record<CardType, string> = {
   curse: '#3a2a4a',
 };
 
-const rarityBorder: Record<string, string> = {
-  basic: '#4a4540',
-  common: '#6a6560',
-  uncommon: '#3a6ea5',
-  rare: '#c9a45c',
-  special: '#7a5a8a',
-};
 
 type SortKey = 'type' | 'cost' | 'rarity' | 'name';
 
@@ -259,83 +254,16 @@ function StatChip({ label, value, color, compact = false }: { label: string; val
 
 // 牌组中的单行卡牌
 function DeckCardRow({ card }: { card: CardInstance }) {
-  const typeColor = typeColors[card.type] || '#4a4540';
-  const borderColor = rarityBorder[card.rarity] || '#4a4540';
-  const isUpgraded = card.upgraded;
-
+  const { upgraded, description, cost } = getCardPresentation(card);
   return (
-    <div
-      className="flex items-center gap-3 px-3 py-2 rounded transition-all hover:translate-x-1"
-      style={{
-        background: 'linear-gradient(90deg, rgba(42, 37, 32, 0.8) 0%, rgba(28, 25, 22, 0.6) 100%)',
-        border: `1px solid ${borderColor}55`,
-        borderLeft: `4px solid ${typeColor}`,
-      }}
-    >
-      {/* 费用宝石 */}
-      <div
-        className="flex-shrink-0 flex items-center justify-center"
-        style={{
-          width: 28,
-          height: 32,
-          clipPath: 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)',
-          background: card.cost === -1
-            ? 'radial-gradient(circle at 35% 35%, #e8622c, #b84a1e)'
-            : 'radial-gradient(circle at 35% 35%, #5a9ecf, #2a4a6a)',
-          boxShadow: '0 2px 4px rgba(0,0,0,0.6)',
-        }}
-      >
-        <span
-          style={{
-            color: '#fff',
-            fontWeight: 900,
-            fontSize: 14,
-            textShadow: '0 1px 2px rgba(0,0,0,0.8)',
-            fontFamily: 'var(--font-serif)',
-          }}
-        >
-          {card.cost === -1 ? 'X' : card.cost}
-        </span>
+    <div className="ash-deck-row" data-card-id={card.id}>
+      <CardArtwork card={card} className="ash-deck-thumb" />
+      <span className="ash-deck-cost">{cost === -1 ? 'X' : cost}</span>
+      <div className="ash-deck-card-name">
+        <strong>{card.name}{upgraded ? '+' : ''}</strong>
+        <small>{typeLabels[card.type]} · {CARD_RARITIES[card.rarity]}</small>
       </div>
-
-      {/* 卡名 */}
-      <div className="flex-shrink-0 w-32">
-        <span
-          className="text-sm font-bold"
-          style={{
-            fontFamily: 'var(--font-serif)',
-            color: isUpgraded ? '#ffe08a' : '#e8e0d4',
-            textShadow: '0 1px 2px rgba(0,0,0,0.6)',
-          }}
-        >
-          {card.name}
-          {isUpgraded && <span style={{ color: '#ffe08a', marginLeft: 2 }}>+</span>}
-        </span>
-      </div>
-
-      {/* 类型标签 */}
-      <div
-        className="flex-shrink-0 px-2 py-0.5 rounded text-[10px] font-bold"
-        style={{
-          background: `${typeColor}33`,
-          border: `1px solid ${typeColor}66`,
-          color: typeColor,
-        }}
-      >
-        {typeLabels[card.type]}
-      </div>
-
-      {/* 描述 */}
-      <div className="flex-1 text-xs text-parchment-dark truncate" style={{ lineHeight: 1.4 }}>
-        {isUpgraded && card.upgradedDescription ? card.upgradedDescription : card.description}
-      </div>
-
-      {/* 稀有度指示点 */}
-      <div
-        className="flex-shrink-0 w-2 h-2 rounded-full"
-        style={{ background: borderColor, boxShadow: `0 0 4px ${borderColor}` }}
-        title={card.rarity}
-      />
+      <span className="ash-deck-description" title={description}>{description}</span>
     </div>
   );
 }

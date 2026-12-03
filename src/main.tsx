@@ -1,6 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import './ash-ui.css'
+import './visual-system.css'
+import './combat-status.css'
 import App from './App.tsx'
 import { useGame, spawnEnemies } from './store'
 

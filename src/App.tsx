@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useGame } from './store';
 import { ANIM, SHAKE_KEYFRAMES } from './constants/anim';
 import { CharacterSelect } from './components/CharacterSelect';
+import { DepartureScene } from './components/DepartureScene';
 import { MapScene } from './components/MapScene';
 import { CombatScene } from './components/CombatScene';
+import { CombatStatusProvider } from './components/CombatStatus';
 import { RewardScene } from './components/RewardScene';
 import { RestScene } from './components/RestScene';
 import { ShopScene } from './components/ShopScene';
@@ -18,6 +20,7 @@ function App() {
   const shake = useGame(s => s.screenShake);
   const [sfxOn, setSfxOn] = useState(isSfxEnabled());
   const isMobile = useIsMobile();
+  const audioAtBottom = isMobile && phase !== 'combat' && phase !== 'map';
   const rootRef = useRef<HTMLDivElement>(null);
 
   const toggleSfx = () => {
@@ -33,7 +36,7 @@ function App() {
   // 把场景内部状态清掉）。
   useEffect(() => {
     const el = rootRef.current;
-    if (!el || !shake) return;
+    if (!el || !shake || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     el.animate(SHAKE_KEYFRAMES[shake.heavy ? 'heavy' : 'light'], {
       duration: shake.heavy ? ANIM.screenShakeHeavyMs : ANIM.screenShakeLightMs,
       easing: 'ease-out',
@@ -63,11 +66,11 @@ function App() {
         onClick={toggleSfx}
         className="fixed z-50 rounded-full bg-black/60 border border-amber-700/50 text-amber-200 hover:bg-amber-900/40 transition-colors flex items-center justify-center"
         style={{
-          top: isMobile ? 'auto' : 8,
-          bottom: isMobile ? 8 : 'auto',
+          top: audioAtBottom ? 'auto' : isMobile ? 4 : 8,
+          bottom: audioAtBottom ? 8 : 'auto',
           right: 8,
-          width: isMobile ? 44 : 36,
-          height: isMobile ? 44 : 36,
+          width: audioAtBottom ? 44 : 36,
+          height: audioAtBottom ? 44 : 36,
           fontSize: 18,
         }}
         title={sfxOn ? '音效：开（点击关闭）' : '音效：关（点击开启）'}
@@ -76,8 +79,9 @@ function App() {
       </button>
 
       {phase === 'character_select' && <CharacterSelect />}
+      {phase === 'departure' && <DepartureScene />}
       {phase === 'map' && <MapScene />}
-      {phase === 'combat' && <CombatScene />}
+      {phase === 'combat' && <CombatStatusProvider><CombatScene /></CombatStatusProvider>}
       {phase === 'reward' && <RewardScene />}
       {phase === 'rest' && <RestScene />}
       {phase === 'shop' && <ShopScene />}

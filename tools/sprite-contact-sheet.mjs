@@ -24,23 +24,16 @@ const root = path.resolve(toolsDir, '..');
 const shotDir = path.join(path.resolve(root, '..'), '.workbuddy', path.basename(root), 'shots');
 fs.mkdirSync(shotDir, { recursive: true });
 
-const exportName = process.argv[2] ?? 'M3_BOX';
-const out = process.argv[3] ?? path.join(shotDir, `sprite-contact-${exportName}.png`);
-
-const spritesTs = path.join(root, 'src', 'data', 'sprites.ts');
-const src = fs.readFileSync(spritesTs, 'utf8');
-
-// 该导出名所在表用哪张图：M1_BOX→Monster.png、M2_BOX→Monster2.png、M3_BOX→Monster3.png
-const sheetOf = { M1_BOX: 'Monster.png', M2_BOX: 'Monster2.png', M3_BOX: 'Monster3.png' };
-const sheetName = sheetOf[exportName];
-if (!sheetName) throw new Error(`未知的导出名 ${exportName}（可选：${Object.keys(sheetOf).join(' / ')}）`);
+const exportName = process.argv[2] ?? 'creatures-a';
+const out = process.argv[3] ?? path.join(shotDir, 'sprite-contact-' + exportName + '.png');
+const source = fs.readFileSync(path.join(root, 'src', 'data', 'spriteAtlas.ts'), 'utf8');
+const data = (name) => JSON.parse(source.split('export const ' + name + ' = ')[1].split(' as const;')[0]);
+const sheets = data('SHEET_FILE');
+const sheetName = Object.hasOwn(sheets, exportName) && sheets[exportName];
+if (!sheetName) throw new Error('未知图集 ' + exportName + '. 可选 ' + Object.keys(sheets).join(' / '));
 const sheetPath = path.join(root, 'public', 'img', sheetName);
-
-const seg = src.match(new RegExp(`export const ${exportName}[\\s\\S]*?\\n\\};`))?.[0];
-if (!seg) throw new Error(`sprites.ts 里找不到 export const ${exportName}`);
-const entries = [...seg.matchAll(/^\s+(\w+):\s+\[(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\]/gm)]
-  .map(m => ({ key: m[1], box: [+m[2], +m[3], +m[4], +m[5]] }));
-console.log(`${exportName}: ${entries.length} 个框（素材 ${sheetName}）`);
+const entries = Object.entries(data('SPRITE_ATLAS')).filter(([, ref]) => ref.sheet === exportName).map(([key, ref]) => ({ key, box: ref.box }));
+console.log(exportName + ' ' + entries.length + ' 个框');
 
 const b64 = fs.readFileSync(sheetPath).toString('base64');
 
@@ -50,7 +43,7 @@ await page.setContent('<html><body style="margin:0;background:#101820"></body></
 
 const dataUrl = await page.evaluate(async ({ b64, entries }) => {
   const img = new Image();
-  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = `data:image/png;base64,${b64}`; });
+  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = `data:image/webp;base64,${b64}`; });
 
   const CELL = 330, PAD = 8, LABEL = 34;
   const cols = 4, rows = Math.ceil(entries.length / cols);

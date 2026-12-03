@@ -1,4 +1,4 @@
-import type { CharacterDef, CharacterId } from '../types';
+import type { CharacterDef, CharacterId, RunMode } from '../types';
 
 // ============================================================
 // 杀戮尖塔 4 角色定义 — 简单难度（HP+20%，能量 4，抽牌 6）
@@ -110,4 +110,15 @@ export function getCharacter(id: string): CharacterDef {
 
 export function getCharacterById(id: CharacterId): CharacterDef {
   return CHARACTERS.find(c => c.id === id)!;
+}
+
+export function getExpeditionDeck(character: CharacterDef): string[] {
+  const cut = character.startDeck.findIndex(id => character.id === 'defect' ? id === 'defend_defect' : id.startsWith('strike_'));
+  return character.startDeck.filter((_, index) => index !== cut);
+}
+
+export function getRunResources(character: CharacterDef, mode: RunMode) {
+  return mode === 'standard'
+    ? { maxHp: Math.round(character.maxHp / 1.2), energy: 3, draw: 5 }
+    : { maxHp: character.maxHp, energy: character.energyPerTurn, draw: character.drawPerTurn };
 }

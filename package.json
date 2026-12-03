@@ -9,7 +9,9 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "sim": "node tools/run-sim.mjs sim.ts",
+    "sim:act1": "node tools/run-sim.mjs act-one-playthrough.ts",
     "ui:smoke": "node tools/ui-smoke.mjs",
+    "ui:act1": "node tools/ui-act-one.mjs",
     "ui:scenes": "node tools/ui-scenes.mjs"
   },
   "dependencies": {

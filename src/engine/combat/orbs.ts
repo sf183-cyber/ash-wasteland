@@ -1,6 +1,6 @@
 import type { CombatState, Orb, OrbType } from '../../types';
 import { RNG } from '../../rng';
-import { getBuff } from './buffs';
+import { getBuff, hasBuff } from './buffs';
 import { dealDamageToEnemy, enemyHitText } from './damage';
 
 // ============================================================
@@ -21,17 +21,39 @@ function orbUid(): string {
 
 export function getOrbBaseAmounts(type: OrbType): { passive: number; evoke: number } {
   switch (type) {
-    case 'lightning': return { passive: 0, evoke: 8 };   // 引发 8 伤害
+    case 'lightning': return { passive: 2, evoke: 8 };
     case 'frost':     return { passive: 2, evoke: 5 };   // 被动+引发 2/5 格挡
-    case 'dark':      return { passive: 0, evoke: 6 };   // 被动: 累积 6 伤害到 evokeAmount；引发: 造成累计伤害
+    case 'dark':      return { passive: 6, evoke: 6 };   // 被动: 累积 6 伤害到 evokeAmount；引发: 造成累计伤害
     case 'plasma':    return { passive: 1, evoke: 2 };   // 被动+引发 1/2 能量
   }
+}
+
+export function getOrbAmounts(state: Pick<CombatState, 'playerBuffs'>, orb: Orb) {
+  const base = getOrbBaseAmounts(orb.type);
+  const focus = orb.type === 'plasma' ? 0 : getBuff(state.playerBuffs, 'focus');
+  return {
+    passiveAmount: Math.max(0, base.passive + focus),
+    evokeAmount: orb.type === 'dark' ? orb.evokeAmount : Math.max(0, base.evoke + focus),
+  };
+}
+
+function resolveLightning(state: CombatState, amount: number, log: string[], label: string, rng?: RNG): CombatState {
+  const alive = state.enemies.filter(enemy => !enemy.isDead && enemy.currentHp > 0);
+  if (!alive.length || amount <= 0) return state;
+  const targets = hasBuff(state.playerBuffs, 'electrodynamics') ? alive : [rng ? rng.pick(alive) : alive[0]];
+  const updated = new Map(targets.map(enemy => {
+    const result = dealDamageToEnemy(enemy, amount, { attack: false });
+    log.push(enemyHitText(label, enemy.def.name, result));
+    return [enemy.uid, result.enemy];
+  }));
+  return { ...state, enemies: state.enemies.map(enemy => updated.get(enemy.uid) ?? enemy) };
 }
 
 export function channelOrb(
   state: CombatState,
   type: OrbType,
-  count: number = 1
+  count: number = 1,
+  rng?: RNG,
 ): CombatState {
   let newState = { ...state, orbs: [...state.orbs] };
   const focus = getBuff(newState.playerBuffs, 'focus');
@@ -47,7 +69,7 @@ export function channelOrb(
     };
     // 满了先引发最左
     if (newState.orbs.length >= newState.maxOrbs) {
-      newState = evokeOldestOrb(newState);
+      newState = evokeOldestOrb(newState, rng);
     }
     const base = getOrbBaseAmounts(type);
     const orb: Orb = {
@@ -67,12 +89,12 @@ export function channelOrb(
 }
 
 // 引发最右侧的球
-export function evokeRightmostOrb(state: CombatState, rng?: RNG): CombatState {
-  if (state.orbs.length === 0) return state;
-
-  const newState = { ...state, orbs: [...state.orbs] };
-  const orb = newState.orbs.pop()!;
-  return applyEvokeEffect(newState, orb, rng);
+export function evokeRightmostOrb(state: CombatState, rng?: RNG, times = 1): CombatState {
+  if (!state.orbs.length) return state;
+  const orb = state.orbs[state.orbs.length - 1];
+  let next = { ...state, orbs: state.orbs.slice(0, -1) };
+  for (let index = 0; index < times; index++) next = applyEvokeEffect(next, orb, rng);
+  return next;
 }
 
 // 引发最左侧的球（满时引导新球触发）
@@ -97,22 +119,16 @@ export function evokeAllOrbs(state: CombatState, rng?: RNG): CombatState {
 function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState {
   let newState = { ...state, combatLog: [...state.combatLog] };
   const log: string[] = [];
+  const { evokeAmount } = getOrbAmounts(state, orb);
 
   switch (orb.type) {
     case 'lightning': {
-      // 对随机敌人造成 evokeAmount 伤害（使用 seeded RNG 保证可复现）
-      const aliveEnemies = newState.enemies.filter(e => !e.isDead);
-      if (aliveEnemies.length > 0) {
-        const target = rng ? rng.pick(aliveEnemies) : aliveEnemies[Math.floor(Math.random() * aliveEnemies.length)];
-        const result = dealDamageToEnemy({ ...target }, orb.evokeAmount, { attack: false });
-        newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
-        log.push(enemyHitText('闪电球引发', target.def.name, result));
-      }
+      newState = resolveLightning(newState, evokeAmount, log, '闪电球引发', rng);
       break;
     }
     case 'frost': {
-      newState.playerBlock += orb.evokeAmount;
-      log.push(`寒霜球引发：+${orb.evokeAmount} 格挡`);
+      newState.playerBlock += evokeAmount;
+      log.push(`寒霜球引发：+${evokeAmount} 格挡`);
       break;
     }
     case 'dark': {
@@ -120,15 +136,15 @@ function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState 
       const aliveEnemies = newState.enemies.filter(e => !e.isDead);
       if (aliveEnemies.length > 0) {
         const target = aliveEnemies.reduce((a, b) => a.currentHp > b.currentHp ? a : b);
-        const result = dealDamageToEnemy({ ...target }, orb.evokeAmount, { attack: false });
+        const result = dealDamageToEnemy({ ...target }, evokeAmount, { attack: false });
         newState.enemies = newState.enemies.map(e => e.uid === target.uid ? result.enemy : e);
         log.push(enemyHitText('暗影球引发', target.def.name, result));
       }
       break;
     }
     case 'plasma': {
-      newState.energy += orb.evokeAmount;
-      log.push(`等离子球引发：+${orb.evokeAmount} 能量`);
+      newState.energy += evokeAmount;
+      log.push(`等离子球引发：+${evokeAmount} 能量`);
       break;
     }
   }
@@ -138,34 +154,34 @@ function applyEvokeEffect(state: CombatState, orb: Orb, rng?: RNG): CombatState 
 }
 
 // 回合结束：触发所有球的被动效果（从左到右）
-export function triggerOrbPassives(state: CombatState): CombatState {
+export function triggerOrbPassives(state: CombatState, rng?: RNG): CombatState {
   let newState = { ...state, combatLog: [...state.combatLog] };
   const log: string[] = [];
 
   for (const orb of newState.orbs) {
+    const { passiveAmount } = getOrbAmounts(newState, orb);
     switch (orb.type) {
-      case 'lightning':
-        // 闪电球无被动
+      case 'lightning': {
+        newState = resolveLightning(newState, passiveAmount, log, '闪电球被动', rng);
         break;
+      }
       case 'frost': {
-        newState.playerBlock += orb.passiveAmount;
-        log.push(`寒霜球被动：+${orb.passiveAmount} 格挡`);
+        newState.playerBlock += passiveAmount;
+        log.push(`寒霜球被动：+${passiveAmount} 格挡`);
         break;
       }
       case 'dark': {
         // 暗影球：evokeAmount 累积 passiveAmount（基础 6 + focus）
         const orbIdx = newState.orbs.indexOf(orb);
         newState.orbs = newState.orbs.map((o, i) =>
-          i === orbIdx ? { ...o, evokeAmount: o.evokeAmount + o.passiveAmount } : o
+          i === orbIdx ? { ...o, evokeAmount: o.evokeAmount + passiveAmount } : o
         );
-        log.push(`暗影球被动：累积 ${orb.passiveAmount} 伤害`);
+        log.push(`暗影球被动：累积 ${passiveAmount} 伤害`);
         break;
       }
-      case 'plasma': {
-        newState.energy += orb.passiveAmount;
-        log.push(`等离子球被动：+${orb.passiveAmount} 能量`);
+      case 'plasma':
+        // Player-turn energy is granted after the energy reset.
         break;
-      }
     }
   }
 
@@ -173,6 +189,16 @@ export function triggerOrbPassives(state: CombatState): CombatState {
     newState.combatLog = [...newState.combatLog, ...log.map(t => ({ text: t, type: 'buff' as const }))];
   }
   return newState;
+}
+
+export function grantPlasmaEnergy(state: CombatState): CombatState {
+  const energy = state.orbs.filter(orb => orb.type === 'plasma')
+    .reduce((sum, orb) => sum + getOrbAmounts(state, orb).passiveAmount, 0);
+  return energy ? {
+    ...state,
+    energy: state.energy + energy,
+    combatLog: [...state.combatLog, { text: '等离子球被动：+' + energy + ' 能量', type: 'buff' }],
+  } : state;
 }
 
 // 移除指定位置的能量球（用于 Evoke 比 Fission 等的 selective 移除）

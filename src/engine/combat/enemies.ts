@@ -10,6 +10,7 @@ import {
   calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy,
 } from './damage';
 import { getStanceDamageMultiplier } from './stances';
+import { channelOrb } from './orbs';
 import { getCard } from '../../data/cards';
 import { getEnemy } from '../../data/enemies';
 import { getAscensionMods, enemyKindOf } from '../ascension';
@@ -23,6 +24,9 @@ import type { EnemyKind } from '../ascension';
 // ============================================================
 
 let enemyUidCounter = 0;
+export function reserveEnemyUids(next: number): void {
+  enemyUidCounter = Math.max(enemyUidCounter, next);
+}
 function enemyUid(): string {
   return `e_${enemyUidCounter++}`;
 }
@@ -227,14 +231,14 @@ export function pickNextMove(enemy: EnemyInstance, rng: RNG, ascension: number =
     moveId = enemy.def.phase2MovePattern[hist.length % enemy.def.phase2MovePattern.length];
   }
 
-  // 固定顺序 AI：sequential 与 pattern 共用 movePattern
-  // （原先只认 sequential，导致 3 个声明为 pattern 的敌人退化成随机出招）
-  if (!moveId && enemy.def.movePattern && enemy.def.movePattern.length > 0) {
-    if (enemy.def.aiType === 'sequential' || enemy.def.aiType === 'pattern') {
-      // patternOffset：同族个体错开起手顺序（哨兵精英战的中间那只反着出）
-      const pat = enemy.def.movePattern;
-      const off = typeof enemy.aiState?.patternOffset === 'number' ? enemy.aiState.patternOffset : 0;
-      moveId = pat[(hist.length + off) % pat.length];
+  // Sequential enemies without an explicit pattern cycle through their declared moves.
+  if (!moveId && (enemy.def.aiType === 'sequential' || enemy.def.aiType === 'pattern')) {
+    const explicit = enemy.def.movePattern;
+    const pattern = explicit?.length ? explicit : enemy.def.aiType === 'sequential' ? enemy.def.moves.map(move => move.id) : [];
+    if (pattern.length) {
+      const start = explicit?.length || !enemy.def.firstMove ? 0 : Math.max(0, pattern.indexOf(enemy.def.firstMove));
+      const offset = typeof enemy.aiState?.patternOffset === 'number' ? enemy.aiState.patternOffset : 0;
+      moveId = pattern[(hist.length + start + offset) % pattern.length];
     }
   }
 
@@ -542,6 +546,22 @@ function pickCustomAiMove(enemy: EnemyInstance, rng: RNG, ascension: number = 0)
 }
 
 // 设置敌人意图（基于 nextMoveId）
+function enemyAttackProfile(enemy: EnemyInstance, state: Pick<CombatState, 'ascension' | 'stance'>) {
+  const move = enemy.def.moves.find(entry => entry.id === enemy.nextMoveId);
+  const kind = enemyKindOf(enemy.def);
+  const override = moveAscOverride(move, kind, state.ascension);
+  const rolled = move?.randomDamage !== undefined && enemy.rolledDamage?.[move.id] !== undefined;
+  const bonus = override || rolled ? 0 : (enemy.def.ascDamageBonus ?? getAscensionMods(state.ascension).damageBonus[kind]);
+  const baseDamage = Math.floor(((enemy.intent.damage ?? 0) + bonus) * getStanceDamageMultiplier(state.stance, 'enemy'));
+  return { baseDamage, hits: override?.hits ?? enemy.intent.hits ?? 1 };
+}
+
+export function getEnemyAttackIntent(enemy: EnemyInstance, state: Pick<CombatState, 'ascension' | 'stance' | 'playerBuffs'>) {
+  if (!enemy.intent.type.includes('attack') || !enemy.intent.damage) return;
+  const { baseDamage, hits } = enemyAttackProfile(enemy, state);
+  return { damage: calcEnemyAttackDamage(baseDamage, enemy, state.playerBuffs), hits };
+}
+
 export function setIntentFromNextMove(enemy: EnemyInstance): EnemyInstance {
   if (!enemy.nextMoveId) return enemy;
   const move = enemy.def.moves.find(m => m.id === enemy.nextMoveId);
@@ -564,8 +584,12 @@ export function setIntentFromNextMove(enemy: EnemyInstance): EnemyInstance {
   // ⚠️ strength/dexterity 只在**没有 custom 的招式**上覆盖：
   //    由 custom 负责数字的招式（鼓舞 / 激怒 / 防御模式…）自己会读 asc，
   //    这里再改一遍会让它算两次（实测鼓舞 A3 变成 8 而不是 4）。
+  if (intent.ritual !== undefined) {
+    intent.ritual = moveOv?.strength ?? intent.ritual;
+    intent.description = '获得 ' + intent.ritual + ' 层仪式，此后每回合结束时获得等量力量。';
+  }
   if (!move.custom) {
-    if (moveOv?.strength !== undefined) intent.strength = moveOv.strength;
+    if (intent.ritual === undefined && moveOv?.strength !== undefined) intent.strength = moveOv.strength;
     if (moveOv?.dexterity !== undefined) intent.dexterity = moveOv.dexterity;
   }
   if (moveOv?.weak !== undefined) intent.weak = moveOv.weak;
@@ -899,6 +923,19 @@ function buffAllies(
   return { ...state, enemies };
 }
 
+function applyEnemyAttackHit(state: CombatState, enemy: EnemyInstance, damage: number, rng: RNG) {
+  const result = dealDamageToPlayer(state, damage, 'enemy');
+  const discharge = getBuff(result.state.playerBuffs, 'static_discharge');
+  if (result.dealt <= 0 || discharge <= 0 || result.state.playerHp <= 0) {
+    return { ...result, enemy };
+  }
+  const charged = channelOrb({
+    ...result.state,
+    enemies: result.state.enemies.map(entry => entry.uid === enemy.uid ? enemy : entry),
+  }, 'lightning', discharge, rng);
+  return { ...result, state: charged, enemy: charged.enemies.find(entry => entry.uid === enemy.uid) ?? enemy };
+}
+
 function applyEnemyMoveCustom(
   state: CombatState,
   enemy: EnemyInstance,
@@ -995,10 +1032,11 @@ function applyEnemyMoveCustom(
       // 分割：6×(玩家当前 HP÷12，向上取整) 段伤害；通用攻击分支已结算第 1 段
       const total = Math.max(1, Math.ceil(newState.playerHp / 12));
       for (let i = 1; i < total; i++) {
-        if (newState.playerHp <= 0) break;
+        if (newState.playerHp <= 0 || e.currentHp <= 0) break;
         const dmg = calcEnemyAttackDamage(6, e, newState.playerBuffs);
-        const r = dealDamageToPlayer(newState, dmg, 'enemy');
-        newState = r.state;
+        const hit = applyEnemyAttackHit(newState, e, dmg, rng);
+        newState = hit.state;
+        e = hit.enemy;
       }
       log.push({ text: `分割：共 ${total} 段`, type: 'damage' });
       break;
@@ -1202,10 +1240,11 @@ function applyEnemyMoveCustom(
       const used = e.moveHistory.filter(m => m === 'multi_stab').length;
       const totalHits = used + 2;
       for (let i = 2; i < totalHits; i++) {
-        if (newState.playerHp <= 0) break;
+        if (newState.playerHp <= 0 || e.currentHp <= 0) break;
         const dmg = calcEnemyAttackDamage(6, e, newState.playerBuffs);
-        const r = dealDamageToPlayer(newState, dmg, 'enemy');
-        newState = r.state;
+        const hit = applyEnemyAttackHit(newState, e, dmg, rng);
+        newState = hit.state;
+        e = hit.enemy;
       }
       log.push({ text: `连续刺击：共 ${totalHits} 段`, type: 'damage' });
       break;
@@ -1399,10 +1438,11 @@ function applyEnemyMoveCustom(
     case 'giant_head_it_is_time': {
       const used = e.moveHistory.filter(m => m === 'it_is_time').length;
       const extra = Math.min(used * 5, 30);
-      if (extra > 0) {
+      if (extra > 0 && newState.playerHp > 0 && e.currentHp > 0) {
         const dmg = calcEnemyAttackDamage(extra, e, newState.playerBuffs);
-        const r = dealDamageToPlayer(newState, dmg, 'enemy');
-        newState = r.state;
+        const hit = applyEnemyAttackHit(newState, e, dmg, rng);
+        newState = hit.state;
+        e = hit.enemy;
         log.push({ text: `时候到了：追加 ${extra} 伤害（第 ${used + 1} 次使用）`, type: 'damage' });
       }
       break;
@@ -1493,33 +1533,15 @@ export function executeEnemyTurn(
   // 攻击（注意：连击意图是 'debuff_attack' / 'attack_defend' 这类组合类型，
   // 原先用 startsWith('attack') 判断，导致「造成 X 伤害并附加 debuff」的招式完全不掉血）
   if (intent.type.includes('attack') && intent.damage) {
-    // 飞升伤害：**单一口径** —— 只要这招有逐招数据（`move.asc` 或开局随机伤害），
-    // 伤害就完全由意图里的值决定，不吃「按敌人类型 +1/+2」的近似
-    //（那个近似只留给「数据层还没逐招登记的招式」，见 engine/ascension.ts）。
-    // 关键点：有逐招数据的招式，其 `intent.damage` 已在 setIntentFromNextMove 里
-    // 换成了**当前档位的绝对值**，所以这里再加任何东西都会算两遍。
-    // 「有数据但没写 damage」= 这招的升档不改伤害（例：鸟的啄击只覆盖段数）。
-    const usedMove = e.def.moves.find(m => m.id === e.nextMoveId);
-    const ascOv = moveAscOverride(usedMove, enemyKindOf(e.def), newState.ascension);
-    const isRolled = usedMove?.randomDamage !== undefined
-      && e.rolledDamage?.[usedMove.id] !== undefined;
-    const ascDmgBonus = (ascOv || isRolled)
-      ? 0
-      : (e.def.ascDamageBonus
-        ?? getAscensionMods(newState.ascension).damageBonus[enemyKindOf(e.def)]);
-    // 段数：逐招覆盖优先（鸟的啄击 A2+ 由 5 段变 6 段）
-    const hits = ascOv?.hits ?? intent.hits ?? 1;
-    const stanceMult = getStanceDamageMultiplier(newState.stance, 'enemy');
+    const { baseDamage, hits } = enemyAttackProfile(e, newState);
     totalDealt = 0;
     for (let i = 0; i < hits; i++) {
-      let baseDmg = intent.damage + ascDmgBonus;
-      // Wrath 倍率（玩家在 Wrath 受双倍伤）
-      baseDmg = Math.floor(baseDmg * stanceMult);
-      const dmg = calcEnemyAttackDamage(baseDmg, e, newState.playerBuffs);
-      const result = dealDamageToPlayer(newState, dmg, 'enemy');
+      const dmg = calcEnemyAttackDamage(baseDamage, e, newState.playerBuffs);
+      const result = applyEnemyAttackHit(newState, e, dmg, _rng);
       newState = result.state;
+      e = result.enemy;
       totalDealt += result.dealt;
-      if (newState.playerHp <= 0) break;
+      if (newState.playerHp <= 0 || e.currentHp <= 0) break;
     }
     log.push({ text: `${e.def.name} 对你造成 ${totalDealt} 点伤害`, type: 'damage' });
 
@@ -1555,8 +1577,12 @@ export function executeEnemyTurn(
     }
   }
 
-  // Buff
-  if (intent.type.includes('buff')) {
+  // Positive buffs are distinct from debuff intents such as an attribute drain.
+  if (intent.type.split('_').includes('buff')) {
+    if (intent.ritual) {
+      e.buffs = applyBuff(e.buffs, 'ritual', intent.ritual);
+      log.push({ text: e.def.name + ' 获得 ' + intent.ritual + ' 层仪式', type: 'buff' });
+    }
     if (intent.strength) {
       e.buffs = applyBuff(e.buffs, 'strength', intent.strength);
       log.push({ text: `${e.def.name}：+${intent.strength} 力量`, type: 'buff' });
@@ -1624,10 +1650,16 @@ export function executeEnemyTurn(
 
   // 招式自定义机制分发（原先 move.custom 完全没有被消费，8 个招式变成空转）
   const usedMove = e.def.moves.find(m => m.id === e.nextMoveId);
-  if (usedMove?.custom) {
+  if (usedMove?.custom && e.currentHp > 0 && !e.isDead) {
     const r = applyEnemyMoveCustom(newState, e, usedMove, log, _rng, totalDealt);
     newState = r.state;
     e = r.enemy;
+  }
+
+  const ritual = getBuff(e.buffs, 'ritual');
+  if (ritual > 0 && e.currentHp > 0 && !e.isDead) {
+    e = { ...e, buffs: applyBuff(e.buffs, 'strength', ritual) };
+    log.push({ text: e.def.name + ' 的仪式：+' + ritual + ' 力量', type: 'buff' });
   }
 
   // 记录本次执行的招式（pickNextMove 依赖它推算 pattern 轮转与禁连招）

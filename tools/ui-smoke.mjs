@@ -32,6 +32,10 @@ const log = (m) => console.log(m);
 const fail = (m) => { findings.push(['FAIL', m]); };
 const warn = (m) => { findings.push(['WARN', m]); };
 
+function capture(page, options) {
+  if (process.env.SL_NO_SCREENSHOTS !== '1') return page.screenshot(options);
+}
+
 async function waitForServer(url, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -79,16 +83,17 @@ async function main() {
   await page.waitForSelector('.sts-char-card', { timeout: 8000 });
   const charCount = await page.locator('.sts-char-card').count();
   if (charCount !== 4) fail(`角色选择界面应有 4 个角色，实际 ${charCount}`);
-  await page.screenshot({ path: path.join(shotDir, '1-character-select.png') });
+  await capture(page, { path: path.join(shotDir, '1-character-select.png') });
   log(`角色选择界面渲染正常（${charCount} 个角色）`);
 
   // ---------- 2. 选角色 → 地图 ----------
   await page.locator('.sts-char-card').first().click();
-  await page.waitForSelector('button.absolute.transition-all', { timeout: 8000 });
-  const nodeCount = await page.locator('button.absolute.transition-all').count();
-  const startNodes = await page.locator('button.absolute.transition-all:not([disabled])').count();
+  await page.getByRole('button', { name: '直接出发' }).click();
+  await page.waitForSelector('.route-node', { timeout: 8000 });
+  const nodeCount = await page.locator('.route-node').count();
+  const startNodes = await page.locator('.route-node:not([disabled])').count();
   if (startNodes < 1) fail(`地图上没有可前往的节点（总节点 ${nodeCount}）`);
-  await page.screenshot({ path: path.join(shotDir, '2-map.png') });
+  await capture(page, { path: path.join(shotDir, '2-map.png') });
   log(`地图渲染正常：${nodeCount} 个节点，可选 ${startNodes} 个`);
 
   // ---------- 3. 走进房间，逐个交互 ----------
@@ -118,19 +123,20 @@ async function main() {
 
     // 在地图上：优先前往"事件"节点（覆盖事件房间与选牌面板），否则随便走一个
     await closeOverlay(page);
-    const mapNodes = page.locator('button.absolute.transition-all:not([disabled])');
+    const mapNodes = page.locator('.route-node:not([disabled])');
     if (await mapNodes.count() === 0) {
       await clickThrough(page, 'stuck');
       if (await mapNodes.count() === 0) { log('没有更多可前往的节点，停止'); break; }
     }
     const wentEvent = await clickEventNode(page);
-    if (!wentEvent) await page.locator('button.absolute.transition-all:not([disabled])').first().click();
+    if (!wentEvent) await mapNodes.first().click();
+    await page.locator('.ash-route-confirm').click();
     await page.waitForTimeout(700);
     const room = await detectRoom(page);
     log(`  第 ${visitedRooms.length + 1} 步：进入「${room}」${wentEvent ? '（定点事件节点）' : ''}`);
   }
 
-  await page.screenshot({ path: path.join(shotDir, '3-after-run.png') });
+  await capture(page, { path: path.join(shotDir, '3-after-run.png') });
 
   // ---------- 4. 汇总 ----------
   const finalText = await page.locator('body').innerText();
@@ -177,7 +183,7 @@ async function detectRoom(page) {
   if (await page.locator(END_TURN).count() > 0) return 'combat';
   if (await page.locator('.sts-char-card').count() > 0) return 'character_select';
   // 地图必须优先判断：MapScene 的图例里也含「篝火」等字样
-  if (await page.locator('button.absolute.transition-all').count() > 0) return 'map';
+  if (await page.locator('.route-map').count() > 0) return 'map';
   const body = await page.locator('body').innerText();
   if (body.includes('已选') || body.includes('选择要')) return 'card_select';
   if (body.includes('选择要升级的卡牌')) return 'rest-upgrade';
@@ -286,23 +292,10 @@ async function dismissCardSelect(page) {
 }
 
 // 读取地图上所有节点的类型色（用于定点进入某一类房间，如事件）
-async function nodeList(page) {
-  return page.evaluate(() => {
-    const btns = [...document.querySelectorAll('button.absolute.transition-all')];
-    return btns.map((b, i) => {
-      const inner = b.querySelector('div');
-      return { i, enabled: !b.disabled, color: inner ? getComputedStyle(inner).borderColor : '' };
-    });
-  });
-}
-
-const EVENT_COLOR = 'rgb(243, 156, 18)'; // NODE_COLORS.event = #f39c12
-
 async function clickEventNode(page) {
-  const list = await nodeList(page);
-  const target = list.find(n => n.enabled && n.color === EVENT_COLOR);
-  if (!target) return false;
-  await page.locator('button.absolute.transition-all').nth(target.i).click();
+  const event = page.locator('.route-node[data-room="event"]:not([disabled])').first();
+  if (!await event.count()) return false;
+  await event.click();
   return true;
 }
 
@@ -322,13 +315,13 @@ async function clickThrough(page, _room) {
   for (let i = 0; i < 8; i++) {
     if (await page.locator(END_TURN).count() > 0) return;          // 进了战斗
     if (await closeOverlay(page)) continue;
-    if (await page.locator('button.absolute.transition-all:not([disabled])').count() > 0) return; // 回到地图
+    if (await page.locator('.route-map').count() > 0) return; // 回到地图
 
     const body = await page.locator('body').innerText();
     if (body.includes('已选')) {
       eventPickerUsed = true;
       // 事件选牌：选第一张然后确认
-      const cards = page.locator('button', { hasText: /费/ });
+      const cards = page.locator('button.ash-pick-card');
       if (await cards.count() > 0) await cards.first().click();
       const confirm = page.locator('button', { hasText: /^确认/ });
       if (await confirm.count() > 0) await confirm.first().click();

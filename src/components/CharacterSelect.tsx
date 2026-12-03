@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { CHARACTERS } from '../data/characters';
+import { CHARACTERS, getExpeditionDeck, getRunResources } from '../data/characters';
+import { CHARACTER_BUILDS } from '../data/builds';
+import type { RunMode } from '../types';
 import { TrophyIcon } from './Icons';
 import { ASCENSION_DESCRIPTIONS, MAX_ASCENSION } from '../engine/ascension';
 import { CompendiumScene } from './CompendiumScene';
+import { PixelCharacter } from './PixelCharacter';
 
 export function CharacterSelect() {
   const startGame = useGame(s => s.startGame);
@@ -18,6 +21,7 @@ export function CharacterSelect() {
   const [ascSel, setAscSel] = useState<Record<string, number>>({});
   // 自定义种子（空 = 随机）
   const [seedInput, setSeedInput] = useState('');
+  const [runMode, setRunMode] = useState<RunMode>('standard');
   // 资料页（统计 / 卡牌图鉴）
   const [showCompendium, setShowCompendium] = useState(false);
   // 已解锁的飞升上限：通关一次解锁下一级（见 store.nextAct）
@@ -30,7 +34,7 @@ export function CharacterSelect() {
   if (showCompendium) return <CompendiumScene onClose={() => setShowCompendium(false)} />;
 
   return (
-    <div className="fixed inset-0 flex flex-col items-center justify-center vignette overflow-auto" style={{ background: 'linear-gradient(180deg, #12100d 0%, #1a1512 50%, #2a1a15 100%)' }}>
+    <div className="ash-roster sts-character-select fixed inset-0 flex flex-col items-center justify-center overflow-auto">
       {/* Title */}
       <div className={`text-center ${isMobile ? 'mb-3' : 'mb-6'}`}>
         <h1
@@ -93,46 +97,51 @@ export function CharacterSelect() {
         )}
       </div>
 
-      {/* Character cards - 横屏时 2x2 网格 */}
-      <div className={`${isMobile ? 'sts-char-select-grid grid grid-cols-2' : 'flex gap-6'} ${isMobile ? 'mb-3' : 'mb-8'}`}>
+      <div className="ash-run-mode" role="group" aria-label="远征难度">
+        <div>
+          <button className="ash-ui-button" aria-pressed={runMode === 'standard'} onClick={() => setRunMode('standard')}>标准</button>
+          <button className="ash-ui-button" aria-pressed={runMode === 'relaxed'} onClick={() => setRunMode('relaxed')}>轻松</button>
+        </div>
+        <small>{runMode === 'standard' ? '每回合 3 能量 · 抽 5 张' : '每回合 4 能量 · 抽 6 张 · 战后额外回血'}</small>
+      </div>
+
+      <div className={`sts-char-select-grid ${isMobile ? 'mb-3' : 'mb-8'}`}>
         {CHARACTERS.map(char => (
           <div
             key={char.id}
+            data-character={char.id}
             className={`sts-char-card panel ${isMobile ? 'p-3' : 'p-6'} ${isMobile ? 'w-44' : 'w-64'} cursor-pointer hover:border-ember/50 transition-all duration-200 hover:-translate-y-1 group`}
-            onClick={() => startGame(char.id, ascOf(char.id), seedInput)}
+            onClick={() => startGame(char.id, ascOf(char.id), seedInput, runMode, true)}
           >
-            {/* Avatar */}
-            <div
-              className={`${isMobile ? 'w-14 h-14' : 'w-20 h-20'} mx-auto rounded-full border-3 flex items-center justify-center ${isMobile ? 'mb-2' : 'mb-4'}`}
-              style={{
-                borderColor: char.color,
-                background: `radial-gradient(circle at 40% 35%, ${char.color}33, ${char.color}08)`,
-                boxShadow: `inset 0 -4px 12px rgba(0,0,0,0.4), 0 0 12px ${char.color}22`,
-              }}
-            >
-              {char.id === 'ironclad' ? (
-                <WarriorSilhouette color={char.color} />
-              ) : (
-                <NecroSilhouette color={char.color} />
-              )}
+            <div className="ash-roster-portrait" aria-hidden="true">
+              <PixelCharacter type={char.id} size={isMobile ? 62 : 134} />
             </div>
 
             <h2
               className={`${isMobile ? 'text-sm' : 'text-lg'} font-bold text-parchment text-center`}
               style={{ fontFamily: 'var(--font-serif)' }}
             >
-              {char.name}
+              <button
+                type="button"
+                className="ash-character-name"
+                onClick={event => {
+                  event.stopPropagation();
+                  startGame(char.id, ascOf(char.id), seedInput, runMode, true);
+                }}
+              >
+                {char.name}
+              </button>
             </h2>
-            <div className="text-xs text-gold text-center mb-3">{char.title}</div>
+            <div className="text-xs text-gold text-center mb-3">{CHARACTER_BUILDS[char.id].map(build => build.name).join(' · ')}</div>
 
             <div className={`${isMobile ? 'text-[10px]' : 'text-xs'} text-parchment-dark mb-3 text-center leading-relaxed`}>
               {char.description}
             </div>
 
             <div className={`flex justify-between ${isMobile ? 'text-[10px]' : 'text-xs'} text-parchment-dark border-t border-iron/50 pt-2`}>
-              <span>❤ {char.maxHp}</span>
+              <span>❤ {getRunResources(char, runMode).maxHp}</span>
               <span>💰 {char.startGold}</span>
-              <span>🎴 {char.startDeck.length}张</span>
+              <span>🎴 {getExpeditionDeck(char).length}张</span>
             </div>
 
             {/* 飞升等级选择（解锁后才显示；点卡片即按当前选中的等级开局） */}
@@ -191,28 +200,5 @@ export function CharacterSelect() {
         统计 / 卡牌图鉴
       </button>
     </div>
-  );
-}
-
-function WarriorSilhouette({ color }: { color: string }) {
-  return (
-    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="5" r="2.5" />
-      <path d="M6 21C6 17 8 14 12 14C16 14 18 17 18 21" />
-      <path d="M9 8L12 12L15 8" strokeOpacity="0.6" />
-      <path d="M4 5L7 7M20 5L17 7" strokeOpacity="0.4" />
-    </svg>
-  );
-}
-
-function NecroSilhouette({ color }: { color: string }) {
-  return (
-    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="5" r="3" />
-      <path d="M7 10L12 8L17 10" />
-      <path d="M5 21C5 17 8 14 12 14C16 14 19 17 19 21" />
-      <circle cx="10.5" cy="4.5" r="1" fill={color} stroke="none" />
-      <circle cx="13.5" cy="4.5" r="1" fill={color} stroke="none" />
-    </svg>
   );
 }

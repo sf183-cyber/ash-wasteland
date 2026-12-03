@@ -14,6 +14,11 @@ export function applyBuff(buffs: BuffStack[], id: BuffId, amount: number): BuffS
   return [...buffs, { id, amount, justApplied: true }];
 }
 
+export function gainFocus(buffs: BuffStack[], amount: number, fromBiasedCognition = false): BuffStack[] {
+  if (amount > 0 && !fromBiasedCognition && hasBuff(buffs, 'biased_cognition')) return buffs;
+  return applyBuff(buffs, 'focus', amount);
+}
+
 export function hasBuff(buffs: BuffStack[], id: BuffId): boolean {
   return buffs.some(b => b.id === id && b.amount > 0);
 }

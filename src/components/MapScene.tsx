@@ -1,38 +1,45 @@
-// 地图场景 - 杀戮尖塔原版风格
-// 绝对定位节点 + SVG 路径线（已走金色 / 可达白色发光 / 未走暗灰）
-import { useState, useEffect, useRef } from 'react';
+﻿import { useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { useGame } from '../store';
-import { useIsMobile } from '../hooks/useIsMobile';
 import { getAvailableNodes, MAP_DIMENSIONS, rowToFloor } from '../engine/mapgen';
 import { computeRelicFlags } from '../engine/relics';
-import type { NodeType, MapNode } from '../types';
+import { ACT_ONE_REGIONS, CONTRACT_REWARD } from '../data/actOne';
+import { getEnemy } from '../data/enemies';
+import type { MapNode, NodeType } from '../types';
 import { DeckViewer } from './DeckViewer';
 import { RelicViewer } from './RelicViewer';
+import { PixelEnemy } from './PixelEnemy';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { CoinIcon, DiamondIcon, HeartIcon, ScrollIcon } from './Icons';
+import roomIcons from '../assets/route-room-icons.webp';
+import '../route-map.css';
 
-const NODE_ICONS: Record<NodeType, string> = {
-  monster: '⚔️',
-  elite: '💀',
-  event: '❓',
-  rest: '🏕️',
-  shop: '💰',
-  treasure: '🎁',
-  boss: '👑',
-};
+const rooms = {
+  monster: { label: '普通战', tile: 0, color: '#e3aca0', description: '胜利后获得金币，并可选取一张卡牌。' },
+  elite: { label: '精英', tile: 1, color: '#edd7b3', description: '击败精英可获得遗物，并完成尚未结算的精英委托。' },
+  event: { label: '事件', tile: 2, color: '#d4b8e4', description: '进入后揭晓遭遇。选项可能消耗金币或生命。' },
+  rest: { label: '篝火', tile: 3, color: '#f5b06c', description: '回复生命，或升级一张卡牌。' },
+  shop: { label: '商店', tile: 4, color: '#8ed3c1', description: '购买卡牌、遗物和药水，或付费移除卡牌。' },
+  treasure: { label: '宝箱', tile: 5, color: '#eccd84', description: '打开宝箱，领取本层战利品。' },
+  boss: { label: '首领', tile: 6, color: '#f9aa89', description: '击败本幕首领，领取幕末奖励。' },
+} satisfies Record<NodeType, { label: string; tile: number; color: string; description: string }>;
 
-const NODE_COLORS: Record<NodeType, string> = {
-  monster: '#e74c3c',
-  elite: '#8e44ad',
-  event: '#f39c12',
-  rest: '#27ae60',
-  shop: '#f1c40f',
-  treasure: '#e67e22',
-  boss: '#c0392b',
-};
+const roomTypes = Object.keys(rooms) as NodeType[];
+const roomArt = { '--route-room-art': `url("${roomIcons}")` } as CSSProperties;
 
-// 地图布局常量（尺寸与引擎保持一致，避免两处各写一份）
-const COLS = MAP_DIMENSIONS.cols;
-const ROWS = MAP_DIMENSIONS.rows;
+function RoomGlyph({ room }: { room: NodeType }) {
+  const tile = rooms[room].tile;
+  return <i className="route-room-icon" data-room-icon={room} aria-hidden="true"
+    style={{ backgroundPosition: `${tile % 4 / 3 * 100}% ${Math.floor(tile / 4) * 100}%` }} />;
+}
+
+const { cols, rows } = MAP_DIMENSIONS;
+const STEP = 100;
+const xAt = (row: number) => (rowToFloor(row) - .5) * STEP;
+const yAt = (lane: number) => (lane + .5) * STEP;
+const floors = Array.from({ length: rows }, (_, row) => row);
+const edgeOrder = { distant: 0, route: 1, traveled: 2, next: 3, preview: 4 };
+const actNames = ['灰烬边境', '破碎城垣', '空寂深处'];
 
 export function MapScene() {
   const map = useGame(s => s.map);
@@ -40,295 +47,163 @@ export function MapScene() {
   const act = useGame(s => s.act);
   const seedLabel = useGame(s => s.seedLabel);
   const player = useGame(s => s.player);
-  const isMobile = useIsMobile();
-
+  const contract = useGame(s => s.firstActContract);
   const [showDeck, setShowDeck] = useState(false);
   const [showRelics, setShowRelics] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [showFullMap, setShowFullMap] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-  // 键盘：D 看牌组 / R 看遗物 / Esc 关闭浮层
   useKeyboardShortcuts(!!map, {
     onKey: (key) => {
       if (key === 'd') setShowDeck(v => !v);
       else if (key === 'r') setShowRelics(v => !v);
     },
     onEscape: () => {
-      if (showDeck) { setShowDeck(false); return; }
-      if (showRelics) { setShowRelics(false); }
+      if (showDeck) setShowDeck(false);
+      else if (showRelics) setShowRelics(false);
     },
     captureEscape: showDeck || showRelics,
   });
 
-  // 移动端缩小布局（节点点击区域增大到 28px 方便触摸）
-  const CELL_W = isMobile ? 48 : 90;
-  const CELL_H = isMobile ? 36 : 70;
-  const NODE_R = isMobile ? 28 : 22;
-  const BOSS_R = isMobile ? 32 : 30;
-  const MAP_W = COLS * CELL_W;
-  const MAP_H = ROWS * CELL_H;
-
-  // 飞翼之靴：可前往任意未访问节点
-  const availableNodes = getAvailableNodes(map, {
-    anyNode: computeRelicFlags(player.relics).freeMapTravel,
+  const available = getAvailableNodes(map, { anyNode: computeRelicFlags(player.relics).freeMapTravel });
+  const byId = new Map(map.nodes.map(node => [node.id, node]));
+  const availableIds = new Set(available.map(node => node.id));
+  const current = map.nodes.find(node => node.current);
+  const anchorRow = current?.y ?? rows - 1;
+  const focusNode = selectedId && availableIds.has(selectedId) ? byId.get(selectedId) : undefined;
+  const namedBoss = map.bossId ? getEnemy(map.bossId) : undefined;
+  const successors = (node: MapNode) => node.edges.flatMap(id => {
+    const next = byId.get(id);
+    return next ? [next] : [];
   });
-  const availableIds = new Set(availableNodes.map(n => n.id));
-
-  // 自动滚动到当前节点（让玩家立即可见）
-  const currentNode = map.nodes.find(n => n.current);
-  const currentNodeRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    if (currentNodeRef.current) {
-      currentNodeRef.current.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+  const branches = focusNode ? successors(focusNode) : [];
+  const reachable = new Set(availableIds);
+  const preview = new Set(focusNode ? [focusNode.id] : []);
+  for (const roomsOnPath of [reachable, preview]) {
+    for (const id of roomsOnPath) {
+      const node = byId.get(id);
+      if (node) for (const next of node.edges) roomsOnPath.add(next);
     }
-  }, [currentNode?.id]);
+  }
+  const edges = map.nodes.flatMap(from => successors(from).map(to => {
+    const state: keyof typeof edgeOrder = preview.has(from.id) && preview.has(to.id) ? 'preview'
+      : from.current && availableIds.has(to.id) ? 'next'
+      : from.visited && to.visited ? 'traveled'
+      : reachable.has(from.id) && reachable.has(to.id) ? 'route' : 'distant';
+    return { from, to, state };
+  })).sort((a, b) => edgeOrder[a.state] - edgeOrder[b.state]);
 
-  // 节点位置（像素坐标）
-  const nodePos = (node: MapNode) => {
-    const cx = (node.x + 0.5) * CELL_W;
-    const cy = (node.y + 0.5) * CELL_H;
-    return { cx, cy };
+  const jumpTo = (row: number) => {
+    const scroll = scrollRef.current;
+    if (scroll) scroll.scrollLeft = xAt(row) / (rows * STEP) * scroll.scrollWidth - scroll.clientWidth * .32;
   };
 
+  useLayoutEffect(() => {
+    jumpTo(anchorRow);
+  }, [act, anchorRow, seedLabel, showFullMap]);
+
+  const destination = focusNode?.type === 'boss' ? namedBoss?.name ?? rooms.boss.label : focusNode ? rooms[focusNode.type].label : undefined;
   return (
-    <div
-      className="w-screen h-screen overflow-auto flex flex-col items-center"
-      style={{
-        background: 'radial-gradient(ellipse at top, #2a1a3e 0%, #1a1a2e 50%, #0a0a1e 100%)',
-      }}
-    >
-      {/* 顶部状态栏 */}
-      <div className={`sticky top-0 z-10 w-full bg-black/60 backdrop-blur flex justify-between items-center ${isMobile ? 'px-2 py-1 pr-12' : 'px-4 py-2'}`}>
-        <div className="text-white">
-          <span className="text-lg font-bold">Act {act}</span>
-          <span className="ml-3 text-sm text-gray-400">第 {act} 幕</span>
-          <span className="ml-3 text-xs text-gray-500" title="跑局种子：分享它可以让别人跑到同一张地图">
-            种子 {seedLabel}
-          </span>
+    <div className="route-map" data-region={map.region} data-act={act} style={roomArt}>
+      <header className="route-map-header">
+        <div className="route-map-title">
+          <span>第 {act} 幕</span>
+          <h2>{map.region ? ACT_ONE_REGIONS[map.region].title : actNames[act - 1] ?? '远征路线'}</h2>
         </div>
-        <div className="flex gap-4 text-white text-sm">
-          <span>❤️ {player.hp}/{player.maxHp}</span>
-          <span>💰 {player.gold}</span>
-          <span>🃏 {player.deck.length}</span>
-          <span>🏺 {player.relics.length}</span>
+        <div className="route-map-resources">
+          {contract && <span className="route-map-contract" title="击败一名精英后结算">精英委托 +{CONTRACT_REWARD}</span>}
+          <span title="生命"><HeartIcon color="#e29482" />{player.hp}/{player.maxHp}</span>
+          <span title="金币"><CoinIcon color="#e7c27b" />{player.gold}</span>
+          <button className="route-tool" onClick={() => setShowDeck(true)}><ScrollIcon size={16} />牌组 {player.deck.length}</button>
+          <button className="route-tool" onClick={() => setShowRelics(true)}><DiamondIcon size={16} />遗物 {player.relics.length}</button>
         </div>
-      </div>
+      </header>
 
-      {/* 标题 */}
-      <div className="text-center my-4">
-        <h2 className="text-2xl text-white font-bold" style={{ textShadow: '0 2px 4px black' }}>
-          选择路径
-        </h2>
-        <p className="text-xs text-gray-400 mt-1">点击发光节点前进 · 每层只能走一个节点</p>
-      </div>
-
-      {/* 地图容器 - 绝对定位 */}
-      <div className="relative pb-8" style={{ width: MAP_W + 80, height: MAP_H + 60 }}>
-        {/* SVG 路径线层 */}
-        <svg
-          className="absolute"
-          style={{ left: 40, top: 20, width: MAP_W, height: MAP_H }}
-        >
-          {map.nodes.map(from => {
-            const fromPos = nodePos(from);
-            return from.edges.map(toId => {
-              const to = map.nodes.find(n => n.id === toId);
-              if (!to) return null;
-              const toPos = nodePos(to);
-
-              // 路径状态判断
-              const isVisited = from.visited && to.visited;
-              const isAvailable = from.current && availableIds.has(to.id);
-
-              let strokeColor: string;
-              let strokeWidth: number;
-              let opacity: number;
-              let dashArray: string | undefined;
-
-              if (isVisited) {
-                // 已走过的路径 - 金色实线
-                strokeColor = '#c9a45c';
-                strokeWidth = 3;
-                opacity = 0.9;
-              } else if (isAvailable) {
-                // 可达路径 - 白色发光虚线
-                strokeColor = '#ffffff';
-                strokeWidth = 3;
-                opacity = 1;
-                dashArray = '6 4';
-              } else {
-                // 未走的路径 - 暗灰细线
-                strokeColor = '#5a5550';
-                strokeWidth = 1.5;
-                opacity = 0.4;
-              }
-
-              return (
-                <line
-                  key={`${from.id}-${toId}`}
-                  x1={fromPos.cx}
-                  y1={fromPos.cy}
-                  x2={toPos.cx}
-                  y2={toPos.cy}
-                  stroke={strokeColor}
-                  strokeWidth={strokeWidth}
-                  strokeOpacity={opacity}
-                  strokeDasharray={dashArray}
-                  strokeLinecap="round"
-                  style={isAvailable ? {
-                    filter: 'drop-shadow(0 0 4px rgba(255, 255, 255, 0.8))',
-                  } : isVisited ? {
-                    filter: 'drop-shadow(0 0 3px rgba(201, 164, 92, 0.6))',
-                  } : undefined}
-                />
-              );
-            });
-          })}
-        </svg>
-
-        {/* 节点层 */}
-        <div className="absolute" style={{ left: 40, top: 20, width: MAP_W, height: MAP_H }}>
-          {map.nodes.map(node => {
-            const pos = nodePos(node);
-            const canVisit = availableIds.has(node.id);
-            const isCurrent = node.current;
-            const isVisited = node.visited;
-            const isBoss = node.type === 'boss';
-            const r = isBoss ? BOSS_R : NODE_R;
-            // 移动端扩大点击区域到至少 44px（Apple HIG 推荐最小触摸目标）
-            const touchR = isMobile ? Math.max(r, 22) : r;
-
-            return (
-              <button
-                key={node.id}
-                ref={isCurrent ? currentNodeRef : undefined}
-                className="absolute transition-all"
-                style={{
-                  left: pos.cx - touchR,
-                  top: pos.cy - touchR,
-                  width: touchR * 2,
-                  height: touchR * 2,
-                  opacity: isVisited && !isCurrent ? 0.55 : 1,
-                  transform: isCurrent ? 'scale(1.25)' : canVisit ? 'scale(1.1)' : 'scale(1)',
-                  cursor: canVisit ? 'pointer' : 'default',
-                  zIndex: isCurrent ? 5 : canVisit ? 4 : 1,
-                  padding: 0,
-                  background: 'transparent',
-                  border: 'none',
-                }}
-                disabled={!canVisit}
-                onClick={() => visitNode(node.id)}
-              >
-                {/* 视觉圆形居中 */}
-                <div
-                  className="rounded-full flex items-center justify-center border-2 absolute"
-                  style={{
-                    width: r * 2,
-                    height: r * 2,
-                    left: touchR - r,
-                    top: touchR - r,
-                    borderColor: NODE_COLORS[node.type],
-                    backgroundColor: NODE_COLORS[node.type] + (canVisit ? '70' : isVisited ? '50' : '25'),
-                    boxShadow: canVisit
-                      ? `0 0 18px ${NODE_COLORS[node.type]}, 0 0 8px #fff`
-                      : isCurrent
-                        ? `0 0 14px ${NODE_COLORS[node.type]}`
-                        : 'none',
-                  }}
-                >
-                  <span style={{ fontSize: isBoss ? 24 : 18 }}>{NODE_ICONS[node.type]}</span>
-                </div>
-
-                {/* 已访问标记 */}
-                {isVisited && !isCurrent && (
-                  <div
-                    className="absolute w-4 h-4 bg-green-500 rounded-full border-2 border-white"
-                    style={{ top: touchR - r - 2, right: touchR - r - 2 }}
-                  />
-                )}
-                {isCurrent && (
-                  <div
-                    className="absolute text-[9px] text-yellow-400 font-bold"
-                    style={{ bottom: -16, left: '50%', transform: 'translateX(-50%)', textShadow: '0 1px 2px black' }}
-                  >
-                    YOU
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 每层层号（第 1 层在底部，第 15 层紧邻 Boss，与原版一致） */}
-      <div className="absolute inset-0 pointer-events-none">
-        {Array.from(new Set(map.nodes.map(n => n.y))).map(row => (
-          <div
-            key={`floor-${row}`}
-            className="absolute text-[10px] text-gray-500 select-none"
-            style={{
-              left: 0,
-              top: 20 + row * CELL_H + CELL_H / 2 - 7,
-              width: 34,
-              textAlign: 'right',
-            }}
-          >
-            {row === 0 ? 'Boss' : rowToFloor(row)}
-          </div>
-        ))}
-      </div>
-
-      {/* 图例 */}
-      <div className="fixed bottom-4 left-4 bg-black/60 backdrop-blur rounded p-2 text-xs text-white">
-        <div className="font-bold mb-1">图例</div>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-          {Object.entries(NODE_ICONS).map(([type, icon]) => (
-            <div key={type} className="flex items-center gap-1">
-              <span>{icon}</span>
-              <span>{typeName(type)}</span>
+      <main className="route-layout">
+        <section className="route-board" aria-label="远征路线">
+          <div className="route-toolbar">
+            <div className="route-position">{current ? '当前位置 · 第 ' + rowToFloor(current.y) + ' 层' : '远征起点'}</div>
+            <div className="route-tools">
+              <button className="route-tool" onClick={() => jumpTo(anchorRow)}>回到当前位置</button>
+              <button className="route-tool" onClick={() => jumpTo(0)}>查看首领</button>
+              <button className="route-tool" aria-pressed={showFullMap} onClick={() => setShowFullMap(value => !value)}>全幕总览</button>
             </div>
-          ))}
-        </div>
-      </div>
+          </div>
+          <div className="route-map-scroll" ref={scrollRef} data-overview={showFullMap || undefined} role="region" tabIndex={0} aria-label="横向滚动查看路线">
+            <div className="route-map-canvas">
+              <div className="route-routes">
+                <div className="route-grid" aria-hidden="true" />
+                <svg aria-hidden="true" className="route-map-lines" viewBox={'0 0 ' + rows * STEP + ' ' + cols * STEP} preserveAspectRatio="none">
+                  {edges.map(({ from, to, state }) => {
+                    const start = xAt(from.y);
+                    const end = xAt(to.y);
+                    const bend = (end - start) * .52;
+                    return <path key={from.id + '/' + to.id} data-path={state}
+                      d={'M ' + start + ' ' + yAt(from.x) + ' C ' + (start + bend) + ' ' + yAt(from.x) + ' ' + (end - bend) + ' ' + yAt(to.x) + ' ' + end + ' ' + yAt(to.x)}
+                      vectorEffect="non-scaling-stroke" />;
+                  })}
+                </svg>
+                {map.nodes.map(node => {
+                  const { color, label } = rooms[node.type];
+                  const canVisit = availableIds.has(node.id);
+                  const state = node.current ? 'current' : canVisit ? 'next' : node.visited ? 'visited' : preview.has(node.id) ? 'preview' : reachable.has(node.id) ? 'route' : 'distant';
+                  const name = node.type === 'boss' ? namedBoss?.name ?? label : '第 ' + rowToFloor(node.y) + ' 层 · ' + label;
+                  return (
+                    <button key={node.id} className="route-node" data-route-state={state} data-room={node.type}
+                      style={{ left: xAt(node.y) / (rows * STEP) * 100 + '%', top: yAt(node.x) / (cols * STEP) * 100 + '%', color }}
+                      disabled={!canVisit} aria-current={node.current ? 'step' : undefined} aria-label={name} title={name}
+                      aria-pressed={canVisit ? node.id === focusNode?.id : undefined} onClick={() => setSelectedId(node.id)}>
+                      <span className="route-node-marker"><RoomGlyph room={node.type} /></span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="route-floors" aria-hidden="true">
+                {floors.map(row => <span key={row} data-anchor={row === anchorRow || undefined} style={{ left: xAt(row) / (rows * STEP) * 100 + '%' }}>
+                  {row === 0 ? '首领' : rowToFloor(row)}
+                </span>)}
+              </div>
+            </div>
+          </div>
+          <div className="route-map-legend" aria-label="房间图例">
+            {roomTypes.map(type => <span key={type}><RoomGlyph room={type} />{rooms[type].label}</span>)}
+          </div>
+        </section>
 
-      {/* 牌组/遗物查看按钮 */}
-      <div className={`fixed flex gap-2 ${isMobile ? 'bottom-2 left-2' : 'bottom-4 right-4'}`}>
-        <button
-          className={`bg-blue-900/60 backdrop-blur border border-blue-500 rounded text-white ${isMobile ? 'sts-mobile-btn px-3 py-2 text-[11px]' : 'px-3 py-2 text-xs'}`}
-          style={isMobile ? { minHeight: 44 } : undefined}
-          onClick={() => setShowDeck(true)}
-        >
-          📜 牌组
-        </button>
-        <button
-          className={`bg-purple-900/60 backdrop-blur border border-purple-500 rounded text-white ${isMobile ? 'sts-mobile-btn px-3 py-2 text-[11px]' : 'px-3 py-2 text-xs'}`}
-          style={isMobile ? { minHeight: 44 } : undefined}
-          onClick={() => setShowRelics(true)}
-        >
-          🏺 遗物
-        </button>
-      </div>
+        <aside className="route-inspector" aria-label="房间和路线详情">
+          <div className="route-inspector-copy" aria-live="polite">
+            {focusNode ? (
+              <>
+                <div className="route-room-heading" style={{ color: rooms[focusNode.type].color }}>
+                  <RoomGlyph room={focusNode.type} />
+                  <div><small>第 {rowToFloor(focusNode.y)} 层</small><h3>{destination}</h3></div>
+                </div>
+                <p>{rooms[focusNode.type].description}</p>
+                {branches.length > 0 && <div className="route-branches">
+                  <h4>后续分支</h4>
+                  <div>{roomTypes.flatMap(type => {
+                    const count = branches.filter(node => node.type === type).length;
+                    return count ? [<span key={type}><RoomGlyph room={type} />{rooms[type].label}{count > 1 && ' ×' + count}</span>] : [];
+                  })}</div>
+                </div>}
+              </>
+            ) : <><h3>选择下一站</h3><p>点选高亮房间预览分支。当前有 {available.length} 个房间可前往。</p></>}
+          </div>
 
-      {/* 牌组查看模态面板 */}
-      {showDeck && (
-        <DeckViewer deck={player.deck} onClose={() => setShowDeck(false)} />
-      )}
-
-      {/* 遗物查看模态面板 */}
-      {showRelics && (
-        <RelicViewer relics={player.relics} onClose={() => setShowRelics(false)} />
-      )}
+          <div className="route-destination">
+            <div><small>本幕首领</small><strong>{namedBoss?.name ?? '首领房'}</strong></div>
+            {map.bossId && <div className="route-boss-portrait" aria-hidden="true"><PixelEnemy type={map.bossId} size={105} /></div>}
+          </div>
+          <button className="route-confirm ash-route-confirm" disabled={!focusNode}
+            onClick={() => { if (focusNode) { visitNode(focusNode.id); setSelectedId(undefined); } }}>
+            {destination ? '前往' + destination : '前往选中房间'}<span aria-hidden="true">→</span>
+          </button>
+        </aside>
+      </main>
+      <footer className="route-map-footer"><span title="用于复现本局">种子 {seedLabel}</span></footer>
+      {showDeck && <DeckViewer deck={player.deck} onClose={() => setShowDeck(false)} />}
+      {showRelics && <RelicViewer relics={player.relics} onClose={() => setShowRelics(false)} />}
     </div>
   );
-}
-
-function typeName(type: string): string {
-  const map: Record<string, string> = {
-    monster: '普通战',
-    elite: '精英',
-    event: '事件',
-    rest: '篝火',
-    shop: '商店',
-    treasure: '宝箱',
-    boss: 'Boss',
-  };
-  return map[type] || type;
 }

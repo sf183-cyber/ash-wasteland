@@ -15,7 +15,7 @@ import type {
   PlayerState, PotionDef, PotionEffect, StanceId,
 } from '../../types';
 import { RNG } from '../../rng';
-import { applyBuff, getBuff, decrementBuff } from './buffs';
+import { applyBuff, getBuff, decrementBuff, gainFocus } from './buffs';
 import { calcPlayerAttackDamage, calcPlayerBlock, dealDamageToEnemy, enemyHitText } from './damage';
 import { drawCards, nextCardUid, canPlayCard, playCard } from './cards';
 import { channelOrb, increaseMaxOrbs } from './orbs';
@@ -174,7 +174,7 @@ export function applyPotionToCombat(
   }
   if (e.strength) c.playerBuffs = applyBuff(c.playerBuffs, 'strength', e.strength);
   if (e.dexterity) c.playerBuffs = applyBuff(c.playerBuffs, 'dexterity', e.dexterity);
-  if (e.focus) c.playerBuffs = applyBuff(c.playerBuffs, 'focus', e.focus);
+  if (e.focus) c.playerBuffs = gainFocus(c.playerBuffs, e.focus);
   // 临时属性：立即生效，回合开始扣回（buffs.ts 处理 strength_down / dexterity_down）
   if (e.strengthDown) c.playerBuffs = applyBuff(c.playerBuffs, 'strength_down', e.strengthDown);
   if (e.dexterityDown) c.playerBuffs = applyBuff(c.playerBuffs, 'dexterity_down', e.dexterityDown);
@@ -184,8 +184,8 @@ export function applyPotionToCombat(
     c.playerBuffs = c.playerBuffs.filter(b => !['vulnerable', 'weak', 'frail'].includes(String(b.id)));
     if (before !== c.playerBuffs.length) log.push({ text: '移除了自身的负面状态', type: 'buff' });
   }
-  if (e.channelLightning) c = channelOrb(c, 'lightning', e.channelLightning);
-  if (e.channelFrost) c = channelOrb(c, 'frost', e.channelFrost);
+  if (e.channelLightning) c = channelOrb(c, 'lightning', e.channelLightning, rng);
+  if (e.channelFrost) c = channelOrb(c, 'frost', e.channelFrost, rng);
   if (e.enterStance) c = enterStance(c, e.enterStance);
 
   // ---------- 2. 对敌伤害（吃敌人格挡与易伤，不吃玩家力量/虚弱） ----------
@@ -302,7 +302,7 @@ export function applyPotionToCombat(
       break;
 
     case 'channel_dark_per_slot':
-      c = channelOrb(c, 'dark', c.maxOrbs);
+      c = channelOrb(c, 'dark', c.maxOrbs, rng);
       log.push({ text: `为 ${c.maxOrbs} 个槽位引导暗影球`, type: 'buff' });
       break;
 

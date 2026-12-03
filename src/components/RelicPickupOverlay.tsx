@@ -1,3 +1,4 @@
+import { Card } from './Card';
 // 遗物「拾取时」的选牌面板
 // 触发源：星盘（转化并升级 3 张）/ 空笼（移除 2 张）/ 多莉的镜子（复制 1 张）/
 //         星象仪（升级 5 张）/ 小房子（从 3 张候选里加 1 张）
@@ -20,18 +21,8 @@ export function RelicPickupOverlay() {
       <Shell title={pickup.title} prompt={pickup.prompt} isMobile={isMobile}>
         <div className={`flex ${isMobile ? 'gap-2' : 'gap-4'}`}>
           {pickup.choices.map((card, i) => (
-            <button
-              key={`${card.id}_${i}`}
-              className={`${isMobile ? 'w-24 h-32' : 'w-32 h-44'} rounded border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 transition-all`}
-              style={{
-                borderColor: card.rarity === 'rare' ? '#f1c40f'
-                  : card.rarity === 'uncommon' ? '#3498db' : '#dcdcdc',
-              }}
-              onClick={() => pickAdd(i)}
-            >
-              <div className="text-xs font-bold bg-blue-600 px-1.5 rounded self-start">{card.cost}</div>
-              <div className="text-xs font-bold mt-1">{card.name}</div>
-              <div className="text-[9px] text-gray-300 mt-1 flex-1 overflow-hidden">{card.description}</div>
+            <button key={card.id + i} className="ash-pick-card" onClick={() => pickAdd(i)}>
+              <Card card={card} small={isMobile} />
             </button>
           ))}
         </div>
@@ -57,19 +48,9 @@ export function RelicPickupOverlay() {
           const isSelected = selected.includes(card.uid);
           const isDisabled = !isSelected && selected.length >= pickup.count;
           return (
-            <button
-              key={card.uid}
-              className={`${isMobile ? 'w-24 h-32' : 'w-32 h-44'} rounded border-2 bg-gray-900 p-2 flex flex-col text-white transition-all ${
-                isDisabled ? 'opacity-40' : 'hover:scale-105'
-              }`}
-              style={{ borderColor: isSelected ? '#f1c40f' : card.upgraded ? '#27ae60' : '#7f8c8d' }}
-              disabled={isDisabled}
-              onClick={() => toggle(card.uid)}
-            >
-              <div className="text-xs font-bold">{card.name}{card.upgraded ? '+' : ''}</div>
-              <div className="text-[9px] text-gray-400 mt-1">{card.cost}费 {card.type}</div>
-              <div className="text-[9px] text-gray-300 mt-1 flex-1 overflow-hidden">{card.description}</div>
-              {isSelected && <div className="text-[8px] text-yellow-400">已选</div>}
+            <button key={card.uid} className="ash-pick-card" aria-pressed={isSelected}
+              disabled={isDisabled} onClick={() => toggle(card.uid)}>
+              <Card card={card} selected={isSelected} disabled={isDisabled} small={isMobile} />
             </button>
           );
         })}

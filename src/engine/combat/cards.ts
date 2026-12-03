@@ -7,11 +7,14 @@ import type {
   RelicInstance,
   LogEntry,
   CardSelectState,
+  CardReplay,
   OrbType,
 } from '../../types';
 import { RNG } from '../../rng';
+import { nextCardUid } from './cardIds';
+export { nextCardUid, reserveCardUids } from './cardIds';
 import {
-  applyBuff, hasBuff, getBuff, setBuff, tryArtifact, removeBuff, decrementBuff,
+  applyBuff, hasBuff, getBuff, setBuff, tryArtifact, removeBuff, decrementBuff, gainFocus,
 } from './buffs';
 import {
   calcPlayerAttackDamage, calcPlayerBlock, dealDamageToEnemy, enemyHitText,
@@ -31,11 +34,6 @@ import {
 // 自定义卡牌机制通过 custom switch 处理
 // ============================================================
 
-let cardUidCounter = 0;
-export function nextCardUid(): string {
-  return `c_${cardUidCounter++}`;
-}
-
 // 由卡牌定义生成一张实例（可选：已升级 / 本回合费用为 0 / 本场战斗费用为 0）
 function makeInstance(
   def: CardDef,
@@ -51,13 +49,18 @@ function makeInstance(
   };
 }
 
+export function getCardKeywords(card: CardInstance) {
+  return card.upgraded ? { ...card.keywords, ...card.upgradedKeywords } : { ...card.keywords };
+}
+
 // 检查卡牌是否可打出
 export function canPlayCard(
   card: CardInstance,
   state: CombatState
 ): { ok: boolean; reason?: string } {
+  if (state.endTurnRequested || state.cardSelect || state.potionChoices) return { ok: false, reason: '当前行动还在结算' };
   // 不可打出（蓝蜡烛：诅咒牌例外）
-  if (card.keywords?.unplayable) {
+  if (getCardKeywords(card).unplayable) {
     const blueCandleCurse = card.type === 'curse' && hasRelic(state.relics, 'blue_candle');
     if (!blueCandleCurse) return { ok: false, reason: '此牌不可打出' };
   }
@@ -90,19 +93,77 @@ export function canPlayCard(
 
 // 计算卡牌实际费用
 export function getCardCost(card: CardInstance, state: CombatState): number {
-  if (card.costOverride !== undefined) return card.costOverride;
-  if (card.costThisTurn !== undefined) return card.costThisTurn;
-  // 腐化：技能牌费用为 0
+  const override = card.costOverride ?? card.costThisTurn;
+  const base = override ?? (card.upgraded ? card.costOverrideOnUpgrade ?? card.cost : card.cost);
+  const price = card.id === 'eviscerate' ? Math.max(0, base - (state.discardedThisTurn ?? 0)) : base;
+  if (override !== undefined) return price;
   if (card.type === 'skill' && hasBuff(state.playerBuffs, 'corruption')) return 0;
-  // 启蒙（升级版）：本场战斗内费用降为 1
-  if (card.cost > 1 && hasBuff(state.playerBuffs, 'enlightenment')) return 1;
-  return card.cost;
+  return price > 1 && hasBuff(state.playerBuffs, 'enlightenment') ? 1 : price;
+}
+
+export function previewTargetedAttack(card: CardInstance, state: CombatState, target: EnemyInstance) {
+  const effects = card.upgraded && card.upgradedEffects ? card.upgradedEffects : card.effects;
+  const cost = getCardCost(card, state);
+  if (card.type !== 'attack' || card.target !== 'enemy' || cost === -1 || !effects.damage || effects.custom) return;
+  const buff = (id: Parameters<typeof getBuff>[1]) => getBuff(state.playerBuffs, id);
+  const repeats = buff('duplication') || buff('double_tap') || (buff('echo_form') && !state.cardsPlayedThisTurn) || (
+    cost >= 2 && hasRelic(state.relics, 'necronomicon') && !buff('necronomicon_used')
+  );
+  // These effects can add damage, change the target, or modify a later hit.
+  if (repeats || hasRelic(state.relics, 'pen_nib') || hasBuff(target.buffs, 'curl_up') || hasBuff(target.buffs, 'mode_shift')) return;
+
+  const bonus = (card.id === 'shiv' ? buff('accuracy') : 0) + buff('wreath_of_flame') + buff('akabeko');
+  const multiplier = buff('phantasmal_killer') || buff('pen_nib_charged') ? 2 : 1;
+  const base = Math.floor(effects.damage * getStanceDamageMultiplier(state.stance, 'player')) * multiplier + bonus;
+  let enemy = target;
+  let blocked = 0;
+  for (let hit = 0; hit < (effects.hits || 1) && enemy.currentHp > 0; hit++) {
+    const damage = calcPlayerAttackDamage(base, state.playerBuffs, enemy, { strengthMultiplier: effects.strengthMultiplier });
+    const result = dealDamageToEnemy(enemy, damage, { attack: true });
+    enemy = result.enemy;
+    blocked += result.blocked;
+  }
+  return { damage: target.currentHp - Math.max(0, enemy.currentHp), blocked, lethal: enemy.currentHp <= 0 };
+}
+
+export function discardHandCards(state: CombatState, cards: CardInstance[], log: LogEntry[]): CombatState {
+  if (cards.length === 0) return state;
+  const selected = new Set(cards.map(card => card.uid));
+  const actual = state.hand.filter(card => selected.has(card.uid));
+  if (actual.length === 0) return state;
+  let next = dispatchOnDiscardRelics({
+    ...state,
+    hand: state.hand.filter(card => !selected.has(card.uid)),
+    discardPile: [...state.discardPile, ...actual],
+    discardedThisTurn: (state.discardedThisTurn ?? 0) + actual.length,
+  }, actual.length, log);
+  const energy = actual.reduce((sum, card) => sum + (card.id === 'tactician' ? (card.upgraded ? 2 : 1) : 0), 0);
+  if (energy) {
+    next = { ...next, energy: next.energy + energy };
+    log.push({ text: '战术家：+' + energy + ' 能量', type: 'buff' });
+  }
+  return next;
+}
+
+export function exhaustCards(state: CombatState, cards: CardInstance[], log: LogEntry[], rng?: RNG): CombatState {
+  if (cards.length === 0) return state;
+  const block = getBuff(state.playerBuffs, 'feel_no_pain') * cards.length;
+  const draw = getBuff(state.playerBuffs, 'dark_embrace') * cards.length;
+  let next = { ...state, exhaustPile: [...state.exhaustPile, ...cards], playerBlock: state.playerBlock + block };
+  if (block > 0) log.push({ text: '痛觉缺失：+' + block + ' 格挡', type: 'block' });
+  if (draw > 0) next = drawCards(next, draw, log, rng);
+  const curses = cards.filter(card => card.id === 'necronomicurse');
+  if (curses.length) {
+    next = { ...next, hand: [...next.hand, ...curses.map(card => makeInstance(card))] };
+    log.push({ text: '死灵之诅咒：生成新的副本', type: 'debuff' });
+  }
+  return next;
 }
 
 // 确认选牌后执行待定效果（discard/exhaust/putOnTop/returnToHand + 后续抽牌）
 export function resolveCardSelect(state: CombatState, rng: RNG): CombatState {
   if (!state.cardSelect) return state;
-  const sel = state.cardSelect as any;
+  const sel = state.cardSelect;
   const source: 'hand' | 'discard' = sel.source || 'hand';
   const selectedUids: string[] = sel.selected;
   const reason = sel.reason;
@@ -116,18 +177,15 @@ export function resolveCardSelect(state: CombatState, rng: RNG): CombatState {
   const selectedCards = sourcePile.filter(c => selectedUids.includes(c.uid));
   const remainingPile = sourcePile.filter(c => !selectedUids.includes(c.uid));
 
-  if (source === 'hand') {
-    newState.hand = remainingPile;
-  } else {
-    newState.discardPile = remainingPile;
-  }
+  if (source === 'discard') newState.discardPile = remainingPile;
+  else if (reason !== 'discard') newState.hand = remainingPile;
 
   // 根据原因处理选中的牌
   switch (reason) {
     case 'discard':
-      newState.discardPile = [...newState.discardPile, ...selectedCards];
-      // 悬浮风筝等「弃牌时」遗物
-      newState = dispatchOnDiscardRelics(newState, selectedCards.length, log);
+      newState = source === 'hand'
+        ? discardHandCards(newState, selectedCards, log)
+        : { ...newState, discardPile: [...newState.discardPile, ...selectedCards] };
       log.push({ text: `弃了 ${selectedCards.length} 张牌`, type: 'system' });
       // discardAndDraw：弃牌后抽等量
       if (pendingEffects.discardAndDraw) {
@@ -141,20 +199,8 @@ export function resolveCardSelect(state: CombatState, rng: RNG): CombatState {
       }
       break;
     case 'exhaust':
-      newState.exhaustPile = [...newState.exhaustPile, ...selectedCards];
-      log.push({ text: `消耗了 ${selectedCards.length} 张牌`, type: 'system' });
-      // Dark Embrace: 消耗时抽 1
-      if (hasBuff(newState.playerBuffs, 'dark_embrace')) {
-        for (let i = 0; i < selectedCards.length; i++) {
-          newState = drawCards(newState, 1, log, rng);
-        }
-      }
-      // Feel No Pain: 消耗时获 3 格挡
-      const fnp = getBuff(newState.playerBuffs, 'feel_no_pain');
-      if (fnp > 0) {
-        newState.playerBlock += fnp * 3 * selectedCards.length;
-        log.push({ text: `痛感：+${fnp * 3 * selectedCards.length} 格挡`, type: 'block' });
-      }
+      newState = exhaustCards(newState, selectedCards, log, rng);
+      log.push({ text: '消耗了 ' + selectedCards.length + ' 张牌', type: 'system' });
       break;
     case 'return_to_hand':
       newState.hand = [...newState.hand, ...selectedCards];
@@ -170,19 +216,18 @@ export function resolveCardSelect(state: CombatState, rng: RNG): CombatState {
   // 将 limbo 中的源牌移入弃牌堆（除非有 exhaust 关键词）
   const limboCards = newState.limboPile;
   newState.limboPile = [];
-  for (const lc of limboCards) {
-    if (lc.keywords?.exhaust) {
-      newState.exhaustPile = [...newState.exhaustPile, lc];
-    } else {
-      newState.discardPile = [...newState.discardPile, lc];
-    }
-  }
-
-  // 清除选牌状态
+  for (const card of limboCards) newState = settlePlayedCard(newState, card, log, rng);
   newState.cardSelect = null;
-
   newState.combatLog = [...newState.combatLog, ...log].slice(-50);
-  return newState;
+  return resumeEcho(newState, rng);
+}
+
+function resumeEcho(state: CombatState, rng: RNG): CombatState {
+  const echo = state.pendingEcho;
+  if (!echo || state.cardSelect || state.potionChoices) return state;
+  const next = { ...state, pendingEcho: undefined };
+  if (state.endTurnRequested || state.playerHp <= 0 || !state.enemies.some(enemy => !enemy.isDead && enemy.currentHp > 0)) return next;
+  return playCard(next, echo.card.uid, echo.targetUid, undefined, next.relics, rng, echo);
 }
 
 // 主入口：打出一张牌
@@ -192,7 +237,9 @@ export function playCard(
   targetUid: string | null,
   _player: PlayerState | undefined,
   relics: RelicInstance[],
-  rng: RNG
+  rng: RNG,
+  replay?: CardReplay,
+  fromDrawPile = false,
 ): CombatState {
   let newState = { ...state, combatLog: [...state.combatLog] };
   // 遗物派发统一读 state.relics；调用方传入的 relics 作为权威来源同步进来，
@@ -201,39 +248,29 @@ export function playCard(
     newState.relics = relics;
   }
   const cardIdx = newState.hand.findIndex(c => c.uid === cardUid);
-  if (cardIdx === -1) return state;
+  const sourceCard = replay?.card ?? newState.hand[cardIdx];
+  if (!sourceCard) return state;
+  const card = { ...sourceCard };
+  if (!replay && !canPlayCard(card, newState).ok) return state;
 
-  const card = { ...newState.hand[cardIdx] };
-  const check = canPlayCard(card, newState);
-  if (!check.ok) return state;
-
-  // 目标检查
-  if (card.target === 'enemy' && !targetUid) return state;
-  const target: EnemyInstance | null = targetUid ? (newState.enemies.find(e => e.uid === targetUid) ?? null) : null;
+  const live = (enemy: EnemyInstance) => !enemy.isDead && enemy.currentHp > 0;
+  let target = targetUid ? newState.enemies.find(enemy => enemy.uid === targetUid && live(enemy)) ?? null : null;
+  if (!target && replay && card.target === 'enemy') target = newState.enemies.find(live) ?? null;
   if (card.target === 'enemy' && !target) return state;
 
-  // 扣能量
-  const cost = getCardCost(card, newState);
-  // X 费用：先记录当前能量作为 xValue，再消耗所有能量
-  const xValue = cost === -1 ? newState.energy : 0;
-  if (cost === -1) {
-    newState.energy = 0;
-  } else {
-    newState.energy -= cost;
+  const cost = replay?.cost ?? getCardCost(card, newState);
+  const xValue = replay?.xValue ?? (cost === -1 ? newState.energy : 0);
+  if (!replay) {
+    newState.energy = cost === -1 ? 0 : newState.energy - cost;
+    newState.hand = newState.hand.filter((_, i) => i !== cardIdx);
   }
 
-  // 从手牌移除
-  newState.hand = newState.hand.filter((_, i) => i !== cardIdx);
-
-  // 选择效果（升级后用升级版）
-  const effects = card.upgraded && card.upgradedEffects
-    ? { ...card.upgradedEffects }
-    : { ...card.effects };
-  const keywords = card.upgraded && card.upgradedKeywords
-    ? { ...card.keywords, ...card.upgradedKeywords }
-    : { ...card.keywords };
-
+  const effects = card.upgraded && card.upgradedEffects ? { ...card.upgradedEffects } : { ...card.effects };
   const log: LogEntry[] = [];
+  if (replay) log.push({ text: '回声形态：再次结算「' + card.name + '」', type: 'buff' });
+  if (!replay && !fromDrawPile && state.cardsPlayedThisTurn === 0 && hasBuff(newState.playerBuffs, 'echo_form')) {
+    newState.pendingEcho = { card, targetUid, xValue, cost };
+  }
 
   // 痛苦（诅咒）：在手牌中时，每打出其他一张牌就失去 1 点生命
   const pains = newState.hand.filter(c => c.id === 'pain').length;
@@ -245,19 +282,19 @@ export function playCard(
   // 「让这张牌结算两次」的两个来源：复制药水 / 双击
   // 实现方式：把一次性数值整体翻倍（多段攻击翻倍段数，单体攻击补上 hits=2）
   // 注意：custom 自定义效果不参与翻倍
-  const dupPotion = hasBuff(newState.playerBuffs, 'duplication');
-  const doubleTap = card.type === 'attack' && getBuff(newState.playerBuffs, 'double_tap') > 0;
+  const dupPotion = !replay && hasBuff(newState.playerBuffs, 'duplication');
+  const doubleTap = !replay && card.type === 'attack' && getBuff(newState.playerBuffs, 'double_tap') > 0;
   // 死灵之书：每回合第一张费用 ≥2 的攻击牌结算两次。
   // 用 necronomicon_used 做「本回合已用」标记，由 decayPlayerBuffs 在回合结束时清除。
-  const necronomicon = card.type === 'attack'
-    && (card.costOverride ?? card.costThisTurn ?? card.cost) >= 2
+  const necronomicon = !replay && card.type === 'attack'
+    && cost >= 2
     && hasRelic(newState.relics, 'necronomicon')
     && !hasBuff(newState.playerBuffs, 'necronomicon_used');
   if (necronomicon) {
     newState.playerBuffs = applyBuff(newState.playerBuffs, 'necronomicon_used', 1);
   }
-  const burst = card.type === 'skill' && getBuff(newState.playerBuffs, 'burst') > 0;
-  const amplify = card.type === 'power' && getBuff(newState.playerBuffs, 'amplify') > 0;
+  const burst = !replay && card.type === 'skill' && getBuff(newState.playerBuffs, 'burst') > 0;
+  const amplify = !replay && card.type === 'power' && getBuff(newState.playerBuffs, 'amplify') > 0;
   if (dupPotion || doubleTap || burst || amplify || necronomicon) {
     if (dupPotion) {
       newState.playerBuffs = removeBuff(newState.playerBuffs, 'duplication');
@@ -292,6 +329,8 @@ export function playCard(
 
   // 触发 on_play_card / on_attack 遗物（统一走 relic 派发层）
   newState = dispatchOnPlayCardRelics(newState, card, log);
+  const storm = getBuff(newState.playerBuffs, 'storm');
+  if (card.type === 'power' && storm > 0) newState = channelOrb(newState, 'lightning', storm, rng);
 
   // Rage 触发：打出攻击牌时获 N 格挡
   if (card.type === 'attack') {
@@ -438,7 +477,7 @@ export function playCard(
   }
 
   // 2. 格挡
-  if (effects.block) {
+  if (effects.block && effects.custom !== 'feel_no_pain' && effects.custom !== 'second_wind') {
     const blockAmt = calcPlayerBlock(effects.block, newState.playerBuffs);
     newState.playerBlock += blockAmt;
     log.push({ text: `${card.name}：+${blockAmt} 格挡`, type: 'block' });
@@ -456,8 +495,8 @@ export function playCard(
   }
 
   // 3. 抽牌
-  if (effects.draw) {
-    newState = drawCards(newState, effects.draw, log);
+  if (effects.draw && effects.custom !== 'dark_embrace') {
+    newState = drawCards(newState, effects.draw, log, rng);
   }
 
   // 4. 能量
@@ -479,11 +518,10 @@ export function playCard(
     log.push({ text: `+${effects.dexterity} 敏捷`, type: 'buff' });
   }
   if (effects.focus) {
-    // Biased Cognition 标记后不能再获得集中
-    if (!hasBuff(newState.playerBuffs, 'biased_cognition')) {
-      newState.playerBuffs = applyBuff(newState.playerBuffs, 'focus', effects.focus);
-      log.push({ text: `+${effects.focus} 集中`, type: 'buff' });
-    }
+    const before = getBuff(newState.playerBuffs, 'focus');
+    newState.playerBuffs = gainFocus(newState.playerBuffs, effects.focus, effects.custom === 'biased_cognition');
+    const gained = getBuff(newState.playerBuffs, 'focus') - before;
+    if (gained) log.push({ text: '集中变化 ' + gained, type: 'buff' });
   }
 
   // 6. 给敌人施加 debuff
@@ -576,10 +614,11 @@ export function playCard(
   }
 
   // 9. 弃牌/抽牌堆操作（需要玩家选牌时进入 cardSelect 模式）
+  const exhaustFromHand = effects.exhaustFromHand ?? (effects.custom === 'true_grit_choose' ? 1 : 0);
   const needsCardSelect =
     (effects.discardAndDraw && newState.hand.length > 0) ||
     (effects.discard && newState.hand.length > 0) ||
-    (effects.exhaustFromHand && newState.hand.length > 0) ||
+    (exhaustFromHand && newState.hand.length > 0) ||
     (effects.returnToHand && newState.discardPile.length > 0) ||
     (effects.putOnTop && newState.discardPile.length > 0);
 
@@ -599,8 +638,8 @@ export function playCard(
       count = effects.discard;
       reason = 'discard';
       prompt = `选择弃 ${count} 张手牌`;
-    } else if (effects.exhaustFromHand) {
-      count = effects.exhaustFromHand;
+    } else if (exhaustFromHand) {
+      count = exhaustFromHand;
       reason = 'exhaust';
       prompt = `选择消耗 ${count} 张手牌`;
     } else if (effects.returnToHand) {
@@ -615,8 +654,9 @@ export function playCard(
       prompt = `选择 ${count} 张弃牌堆中的牌放到抽牌堆顶`;
     }
 
-    // 卡牌进入 limbo（暂不进入弃牌堆）
-    newState.limboPile = [...newState.limboPile, card];
+    // Only the physical card waits in limbo. A repeated play has no second card to move.
+    if (!replay) newState.limboPile = [...newState.limboPile, card];
+    if (count >= 0) count = Math.min(count, source === 'hand' ? newState.hand.length : newState.discardPile.length);
     newState.cardSelect = {
       reason,
       count,
@@ -624,42 +664,36 @@ export function playCard(
       prompt,
       selected: [],
       sourceCardUid: card.uid,
-    };
-    // 存储待执行效果信息（用于确认后继续执行）
-    (newState.cardSelect as any).source = source;
-    (newState.cardSelect as any).pendingEffects = {
-      discardAndDraw: effects.discardAndDraw,
-      draw: effects.draw,
+      source,
+      pendingEffects: { discardAndDraw: !!effects.discardAndDraw },
     };
 
-    newState.combatLog = [...newState.combatLog, ...log].slice(-50);
-    return newState;
-  }
-
-  // 若不需要选牌但有效果（如手牌为空时的 discardAndDraw），跳过
-  if (effects.discardAndDraw && newState.hand.length === 0 && effects.draw) {
-    newState = drawCards(newState, effects.draw, log, rng);
+    return finalizeCardPlay(newState, card, log, rng);
   }
 
   // 10. 能量球（Defect）
+  if (effects.custom === 'electrodynamics') {
+    newState.playerBuffs = applyBuff(newState.playerBuffs, 'electrodynamics', 1);
+    log.push({ text: '电动力学：闪电现在命中所有敌人。', type: 'buff' });
+  }
   if (effects.channelLightning) {
-    newState = channelOrb(newState, 'lightning', effects.channelLightning);
+    newState = channelOrb(newState, 'lightning', effects.channelLightning, rng);
     log.push({ text: `引导 ${effects.channelLightning} 颗闪电球`, type: 'buff' });
   }
   if (effects.channelFrost) {
-    newState = channelOrb(newState, 'frost', effects.channelFrost);
+    newState = channelOrb(newState, 'frost', effects.channelFrost, rng);
     log.push({ text: `引导 ${effects.channelFrost} 颗寒霜球`, type: 'buff' });
   }
   if (effects.channelDark) {
-    newState = channelOrb(newState, 'dark', effects.channelDark);
+    newState = channelOrb(newState, 'dark', effects.channelDark, rng);
     log.push({ text: `引导 ${effects.channelDark} 颗暗影球`, type: 'buff' });
   }
   if (effects.channelPlasma) {
-    newState = channelOrb(newState, 'plasma', effects.channelPlasma);
+    newState = channelOrb(newState, 'plasma', effects.channelPlasma, rng);
     log.push({ text: `引导 ${effects.channelPlasma} 颗等离子球`, type: 'buff' });
   }
   if (effects.evoke) {
-    newState = evokeRightmostOrb(newState);
+    newState = evokeRightmostOrb(newState, rng, effects.custom === 'dualcast' ? effects.customValue ?? 2 : 1);
   }
 
   // 11. 姿态（Watcher）
@@ -691,43 +725,32 @@ export function playCard(
     }
   }
 
-  // ----- 卡牌去向 -----
-  // 腐化：技能牌打出后同样被消耗（并正常触发消耗相关遗物/buff）
-  // 蓝蜡烛：打出诅咒的代价是失去 1 点生命，且不结算其自身效果（见 applyCustomEffects 的守卫）
-  const blueCandleCurse = card.type === 'curse' && hasRelic(newState.relics, 'blue_candle');
-  if (blueCandleCurse) {
-    newState.playerHp -= 1;
-    log.push({ text: `蓝蜡烛：打出「${card.name}」失去 1 点生命`, type: 'damage' });
-  }
-  const corruptionExhaust = card.type === 'skill' && hasBuff(newState.playerBuffs, 'corruption');
-  // 奇异之勺：本应被消耗的牌有 50% 概率免于消耗（改为进入弃牌堆）
-  const spoonSkip = (keywords.exhaust || corruptionExhaust)
-    && hasRelic(newState.relics, 'strange_spoon') && rng.next() < 0.5;
-  if (spoonSkip && !blueCandleCurse) {
-    newState.discardPile = [...newState.discardPile, card];
-    log.push({ text: `奇异之勺：「${card.name}」未被消耗`, type: 'buff' });
-  } else if (keywords.exhaust || corruptionExhaust || blueCandleCurse) {
-    newState.exhaustPile = [...newState.exhaustPile, card];
-    log.push({ text: `${card.name} 被消耗`, type: 'system' });
-    // Dark Embrace: 消耗时抽 1
-    if (hasBuff(newState.playerBuffs, 'dark_embrace')) {
-      newState = drawCards(newState, 1, log);
-    }
-    // Feel No Pain: 消耗时获 3 格挡
-    const fnp = getBuff(newState.playerBuffs, 'feel_no_pain');
-    if (fnp > 0) {
-      newState.playerBlock += fnp * 3;
-      log.push({ text: `痛感：+${fnp * 3} 格挡`, type: 'block' });
-    }
-    // 死灵之诅咒：被消耗时生成一张新的副本加入手牌（不可彻底摆脱）
-    if (card.id === 'necronomicurse') {
-      newState.hand = [...newState.hand, makeInstance(card)];
-      log.push({ text: '死灵之诅咒：生成一张新副本', type: 'debuff' });
-    }
-  } else {
-    newState.discardPile = [...newState.discardPile, card];
-  }
+  if (!replay) newState = settlePlayedCard(newState, card, log, rng);
+  const finalized = finalizeCardPlay(newState, card, log, rng);
+  return fromDrawPile ? finalized : resumeEcho(finalized, rng);
+}
 
+function settlePlayedCard(state: CombatState, card: CardInstance, log: LogEntry[], rng: RNG): CombatState {
+  if (card.type === 'power') return state;
+  let next = state;
+  const keywords = getCardKeywords(card);
+  const candle = card.type === 'curse' && hasRelic(next.relics, 'blue_candle');
+  if (candle) {
+    next = { ...next, playerHp: next.playerHp - 1 };
+    log.push({ text: '蓝蜡烛：失去 1 点生命', type: 'damage' });
+  }
+  const exhaust = keywords.exhaust || (card.type === 'skill' && hasBuff(next.playerBuffs, 'corruption'));
+  const spoon = exhaust && !candle && hasRelic(next.relics, 'strange_spoon') && rng.next() < 0.5;
+  if (candle || (exhaust && !spoon)) {
+    log.push({ text: card.name + ' 被消耗', type: 'system' });
+    return exhaustCards(next, [card], log, rng);
+  }
+  if (spoon) log.push({ text: '奇异之勺：' + card.name + ' 未被消耗', type: 'buff' });
+  return { ...next, discardPile: [...next.discardPile, card] };
+}
+
+function finalizeCardPlay(state: CombatState, card: CardInstance, log: LogEntry[], rng: RNG): CombatState {
+  let newState = { ...state };
   // 统计
   newState.cardsPlayedThisTurn += 1;
   newState.cardsPlayedThisCombat += 1;
@@ -811,7 +834,7 @@ export function playCard(
   }
 
   // 移除死亡敌人
-  newState = cleanupDeadEnemies(newState, log);
+  newState = cleanupDeadEnemies(newState, log, rng);
 
   // 反应（蠕动团）：本张牌对它造成过攻击伤害 → 重掷意图
   newState = resolveAttackReactions(newState, rng);
@@ -828,7 +851,7 @@ function applyEnemyDebuff(
 ): EnemyInstance {
   // Artifact 抵消 debuff
   let buffs = enemy.buffs;
-  let debuffsToApply: { id: string; amount: number }[] = [];
+  const debuffsToApply: { id: string; amount: number }[] = [];
   if (effects.vulnerable) debuffsToApply.push({ id: 'vulnerable', amount: effects.vulnerable });
   if (effects.weak) debuffsToApply.push({ id: 'weak', amount: effects.weak });
   if (effects.frail) debuffsToApply.push({ id: 'frail', amount: effects.frail });
@@ -860,6 +883,7 @@ function debuffName(id: string): string {
 
 // 抽牌（含抽牌堆/弃牌堆循环）
 export function drawCards(state: CombatState, count: number, log: LogEntry[], rng?: RNG): CombatState {
+  const random = rng ?? new RNG(state.turn + 173 * state.cardsPlayedThisTurn);
   let newState = { ...state, drawPile: [...state.drawPile], hand: [...state.hand], discardPile: [...state.discardPile] };
 
   // No Draw 检查
@@ -874,15 +898,7 @@ export function drawCards(state: CombatState, count: number, log: LogEntry[], rn
       // 弃牌堆洗入抽牌堆
       newState.drawPile = newState.discardPile;
       newState.discardPile = [];
-      // 使用 seeded RNG 洗牌（保证可复现）
-      if (rng) {
-        rng.shuffle(newState.drawPile);
-      } else {
-        for (let j = newState.drawPile.length - 1; j > 0; j--) {
-          const k = Math.floor(Math.random() * (j + 1));
-          [newState.drawPile[j], newState.drawPile[k]] = [newState.drawPile[k], newState.drawPile[j]];
-        }
-      }
+      random.shuffle(newState.drawPile);
       // 日晷：每 3 次洗牌 +2 能量
       if (hasRelic(newState.relics, 'sundial')) {
         const n = (getRelicCounter(newState.relics, 'sundial') + 1) % 3;
@@ -897,8 +913,8 @@ export function drawCards(state: CombatState, count: number, log: LogEntry[], rn
     const card = newState.drawPile.pop();
     if (card) {
       // 困惑（蛇蜥）：抽到的牌费用随机化为 0-3，抽定后不再变化
-      const drawn = hasBuff(newState.playerBuffs, 'confused') && rng
-        ? { ...card, costThisTurn: rng.int(0, 3) }
+      const drawn = hasBuff(newState.playerBuffs, 'confused')
+        ? { ...card, costThisTurn: random.int(0, 3) }
         : card;
       newState.hand = [...newState.hand, drawn];
       const isJunk = card.type === 'status' || card.type === 'curse';
@@ -936,11 +952,11 @@ export function drawCards(state: CombatState, count: number, log: LogEntry[], rn
  * 遗物层不 import 本模块（避免循环依赖），所以统一用 pendingRelicDraw 这个通道传递，
  * 由持有 drawCards 的调用方在合适的时机兑现。
  */
-export function flushRelicDraws(state: CombatState, log?: LogEntry[]): CombatState {
+export function flushRelicDraws(state: CombatState, log?: LogEntry[], rng?: RNG): CombatState {
   const n = state.pendingRelicDraw ?? 0;
   if (n <= 0) return state;
   const cleared = { ...state, pendingRelicDraw: 0 };
-  return drawCards(cleared, n, log ?? [], undefined);
+  return drawCards(cleared, n, log ?? [], rng);
 }
 
 // 应用自定义卡牌效果（whirlwind, body_slam, limit_break, demon_form 等）
@@ -1053,6 +1069,28 @@ function applyCustomEffects(
       log.push({ text: '腐化：技能牌费用变为 0，打出后消耗', type: 'buff' });
       break;
 
+    case 'true_grit': {
+      if (newState.hand.length === 0) break;
+      const picked = rng.pick(newState.hand);
+      newState.hand = newState.hand.filter(entry => entry.uid !== picked.uid);
+      newState = exhaustCards(newState, [picked], log, rng);
+      log.push({ text: `坚毅：消耗「${picked.name}」`, type: 'system' });
+      break;
+    }
+
+    case 'true_grit_choose':
+      break;
+
+    case 'second_wind': {
+      const exhausted = newState.hand.filter(entry => entry.type !== 'attack');
+      newState.hand = newState.hand.filter(entry => entry.type === 'attack');
+      const block = calcPlayerBlock(effects.block ?? 5, newState.playerBuffs) * exhausted.length;
+      newState.playerBlock += block;
+      newState = exhaustCards(newState, exhausted, log, rng);
+      log.push({ text: `喘息：消耗 ${exhausted.length} 张牌，获得 ${block} 格挡`, type: 'block' });
+      break;
+    }
+
     case 'double_tap': {
       const times = effects.customValue ?? 1;
       newState.playerBuffs = applyBuff(newState.playerBuffs, 'double_tap', times);
@@ -1096,17 +1134,21 @@ function applyCustomEffects(
           top.target === 'enemy' ? (firstAlive?.uid ?? null) : null,
           undefined,
           newState.relics,
-          rng
+          rng,
+          undefined,
+          true,
         );
         // 浩劫打出的牌随后被消耗
-        newState = {
-          ...newState,
-          discardPile: newState.discardPile.filter(c => c.uid !== top.uid),
-          exhaustPile: [...newState.exhaustPile, top],
-        };
-        log.push({ text: `浩劫：打出了「${top.name}」并消耗`, type: 'system' });
+        if (top.type !== 'power' && !newState.exhaustPile.some(entry => entry.uid === top.uid)) {
+          newState = exhaustCards({
+            ...newState,
+            discardPile: newState.discardPile.filter(entry => entry.uid !== top.uid),
+            limboPile: newState.limboPile.filter(entry => entry.uid !== top.uid),
+          }, [top], log, rng);
+        }
+        log.push({ text: `浩劫：打出了「${top.name}」${top.type === 'power' ? '' : '并消耗'}`, type: 'system' });
       } else {
-        newState = { ...newState, exhaustPile: [...newState.exhaustPile, top] };
+        newState = exhaustCards(newState, [top], log, rng);
         log.push({ text: `浩劫：「${top.name}」无法打出，直接消耗`, type: 'system' });
       }
       break;
@@ -1342,9 +1384,7 @@ function applyCustomEffects(
     case 'calculated_gamble': {
       const n = newState.hand.length;
       if (n > 0) {
-        newState.discardPile = [...newState.discardPile, ...newState.hand];
-        newState = dispatchOnDiscardRelics(newState, n, log);
-        newState.hand = [];
+        newState = discardHandCards(newState, newState.hand, log);
         newState = drawCards(newState, n, log, rng);
       }
       log.push({ text: `计算赌博：弃掉并重抽 ${n} 张牌`, type: 'system' });
@@ -1461,9 +1501,7 @@ function applyCustomEffects(
 
     case 'storm_of_steel': {
       const discarded = newState.hand.length;
-      newState.discardPile = [...newState.discardPile, ...newState.hand];
-      newState = dispatchOnDiscardRelics(newState, discarded, log);
-      newState.hand = [];
+      newState = discardHandCards(newState, newState.hand, log);
       const shivDef = getCard('shiv');
       if (shivDef && discarded > 0) {
         newState.hand = Array.from({ length: discarded }, () => makeInstance(shivDef));
@@ -1496,7 +1534,7 @@ function applyCustomEffects(
       }
       const orbType = last.type;
       newState = evokeRightmostOrb(newState, rng);
-      newState = channelOrb(newState, orbType, 1);
+      newState = channelOrb(newState, orbType, 1, rng);
       log.push({ text: `递归：引发并重新引导 1 个 ${orbType} 球`, type: 'buff' });
       break;
     }
@@ -1538,7 +1576,7 @@ function applyCustomEffects(
       const n = effects.customValue ?? 1;
       const types: OrbType[] = ['lightning', 'frost', 'dark', 'plasma'];
       for (let i = 0; i < n; i++) {
-        newState = channelOrb(newState, types[Math.floor(rng.next() * types.length)], 1);
+        newState = channelOrb(newState, types[Math.floor(rng.next() * types.length)], 1, rng);
       }
       log.push({ text: `混沌：引导 ${n} 个随机能量球`, type: 'buff' });
       break;
@@ -1547,7 +1585,7 @@ function applyCustomEffects(
     case 'chill': {
       const n = newState.enemies.filter(e => !e.isDead && e.currentHp > 0).length;
       if (n > 0) {
-        newState = channelOrb(newState, 'frost', n);
+        newState = channelOrb(newState, 'frost', n, rng);
         log.push({ text: `寒流：引导 ${n} 个冰霜球`, type: 'buff' });
       }
       break;
@@ -1562,7 +1600,7 @@ function applyCustomEffects(
       const pick = pool.reduce((a, b) => (getCardCost(b, newState) > getCardCost(a, newState) ? b : a));
       const gain = Math.max(0, getCardCost(pick, newState));
       newState.hand = newState.hand.filter(c => c.uid !== pick.uid);
-      newState.exhaustPile = [...newState.exhaustPile, pick];
+      newState = exhaustCards(newState, [pick], log, rng);
       newState.energy += gain;
       log.push({ text: `回收：消耗「${pick.name}」→ +${gain} 能量`, type: 'buff' });
       break;
@@ -1997,6 +2035,31 @@ function applyCustomEffects(
       }
       break;
 
+    case 'feel_no_pain':
+      newState.playerBuffs = applyBuff(newState.playerBuffs, 'feel_no_pain', effects.customValue ?? effects.block ?? 3);
+      break;
+    case 'dark_embrace':
+      newState.playerBuffs = applyBuff(newState.playerBuffs, 'dark_embrace', 1);
+      break;
+    case 'sneaky_strike':
+      if ((newState.discardedThisTurn ?? 0) > 0) {
+        newState.energy += 2;
+        log.push({ text: '偷袭：返还 2 点能量', type: 'buff' });
+      }
+      break;
+    case 'charge_battery':
+      newState.playerBuffs = applyBuff(newState.playerBuffs, 'outmaneuver', 1);
+      break;
+    case 'exit_stance': {
+      const wasCalm = newState.stance === 'calm';
+      newState = enterStance(newState, 'empty');
+      if (wasCalm && hasRelic(newState.relics, 'violet_lotus')) newState.energy += 1;
+      break;
+    }
+    case 'end_turn':
+      newState.endTurnRequested = true;
+      break;
+
     // ===== Defect 自定义 =====
     case 'echo_form':
       newState.playerBuffs = applyBuff(newState.playerBuffs, 'echo_form', 1);
@@ -2004,10 +2067,8 @@ function applyCustomEffects(
       break;
 
     case 'biased_cognition':
-      // +4 集中, 永久不能再获得集中, 每回合 -1 集中
-      newState.playerBuffs = applyBuff(newState.playerBuffs, 'focus', 4);
       newState.playerBuffs = applyBuff(newState.playerBuffs, 'biased_cognition', 1);
-      log.push({ text: `偏见认知：+4 集中（每回合 -1）`, type: 'buff' });
+      log.push({ text: '偏见认知：本场战斗封锁其他来源的集中', type: 'buff' });
       break;
 
     case 'static_discharge':
@@ -2081,7 +2142,7 @@ function applyCustomEffects(
 }
 
 // 清理死亡敌人：先结算尸体爆炸 / on_kill 遗物，再统一走到 sweepDeadEnemies
-function cleanupDeadEnemies(state: CombatState, log: LogEntry[]): CombatState {
+function cleanupDeadEnemies(state: CombatState, log: LogEntry[], rng: RNG): CombatState {
   const dying = state.enemies.filter(e => e.currentHp <= 0 && !e.isDead);
   let newState = { ...state };
 
@@ -2100,7 +2161,7 @@ function cleanupDeadEnemies(state: CombatState, log: LogEntry[]): CombatState {
 
     // on_kill 遗物触发（哥布林之角等），并兑现它要求的补抽
     newState = dispatchOnKillRelics(newState, log);
-    newState = flushRelicDraws(newState, log);
+    newState = flushRelicDraws(newState, log, rng);
   }
 
   // 统一清扫（Boss 阶段切换 + 标记 isDead + 从数组移除 + 击败日志）

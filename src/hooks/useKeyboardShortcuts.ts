@@ -75,6 +75,7 @@ export function useKeyboardShortcuts(
       }
 
       if (onEndTurn && (e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter')) {
+        if (e.target instanceof HTMLElement && e.target.closest('button, [role="button"], a[href]')) return;
         e.preventDefault();
         onEndTurn();
         return;

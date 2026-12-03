@@ -137,6 +137,20 @@ export const SFX = {
     tone({ freq: 80, duration: 0.25, type: 'square', volume: 0.4, attack: 0.001, release: 0.15 });
     noise({ duration: 0.2, volume: 0.3, filterFreq: 800, filterQ: 2 });
   },
+  spellImpact(form: 'fireball' | 'beam' | 'orb' | 'shard' | 'lightning') {
+    if (!enabled) return;
+    if (form === 'fireball') {
+      sweep({ fromFreq: 430, toFreq: 72, duration: .23, type: 'triangle', volume: .26 });
+      noise({ duration: .21, volume: .19, filterFreq: 700 });
+    } else if (form === 'lightning') {
+      noise({ duration: .11, volume: .21, filterFreq: 3600, filterQ: 2, type: 'bandpass' });
+      sweep({ fromFreq: 1580, toFreq: 470, duration: .15, type: 'sawtooth', volume: .12 });
+    } else {
+      const bright = form === 'beam' || form === 'shard';
+      sweep({ fromFreq: bright ? 1760 : 720, toFreq: bright ? 720 : 190, duration: .18, type: 'triangle', volume: .19 });
+      tone({ freq: bright ? 1320 : 410, duration: .16, type: 'sine', volume: .1, startOffset: .026 });
+    }
+  },
   // 防御牌：金属格挡（高频金属音）
   block() {
     if (!enabled) return;

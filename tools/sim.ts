@@ -6,6 +6,9 @@
 // ============================================================
 // 必须最先导入：给 Node 补 localStorage，否则存档读写会静默降级、断言变空操作
 import './sim-env';
+import { ACT_ONE_REGIONS, CONTRACT_REWARD, ORIGINAL_ACT_ONE_ENEMIES } from '../src/data/actOne';
+import { CARD_ART_FILES, CARD_PAINTINGS, getCardArtwork } from '../src/data/cardArt';
+import { existsSync } from 'node:fs';
 import type {
   CardInstance, CombatState, PlayerState, RelicInstance, EnemyInstance, GameEvent, PotionDef,
 } from '../src/types';
@@ -17,14 +20,13 @@ import { EVENTS } from '../src/data/events';
 import { ENEMIES, getEnemiesForAct, getEnemy } from '../src/data/enemies';
 import { ENCOUNTERS, encounterEnemyIds } from '../src/data/encounters';
 import {
-  SPRITE_BOX, SPRITE_IDS, SHEET_SIZE,
-  M1_BOX, M2_BOX, M3_BOX, ART_DEBT, SHEET_FILE,
+  SPRITE_BOX, SPRITE_IDS, SHEET_SIZE, getSprite, SHEET_FILE,
 } from '../src/data/sprites';
 import { CHARACTERS, getCharacter } from '../src/data/characters';
 import {
   generateMap, getAvailableNodes, canVisitNode, MAP_DIMENSIONS, rowToFloor,
 } from '../src/engine/mapgen';
-import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect } from '../src/engine/combat/index';
+import { initCombat, endTurn, isCombatOver, createEnemy, applyBuff, canPlayCard, getCardCost, playCard, nextCardUid, executeOneEnemyAction, resolveCardSelect, channelOrb, triggerOrbPassives } from '../src/engine/combat/index';
 import { calcPlayerAttackDamage, calcPlayerBlock, calcEnemyAttackDamage, dealDamageToPlayer, dealDamageToEnemy, enemyHitText } from '../src/engine/combat/damage';
 import { tickEnemyBuffsTurnStart, getBuff } from '../src/engine/combat/buffs';
 import {
@@ -1087,29 +1089,25 @@ function checkRelicEffects() {
 // ============================================================
 // 7.6 药水击杀：用药水打死最后一个敌人必须结算胜利
 // ============================================================
-function checkPotionKill(): Promise<void> {
+async function checkPotionKill(): Promise<void> {
   const area = '药水击杀';
   const S = useGame;
-  return new Promise(resolve => {
-    const fire = POTIONS.find(p => p.id === 'fire_potion')!;
-    const targetUid = setupPotionCombat(fire);
+  const fire = POTIONS.find(p => p.id === 'fire_potion')!;
+  const targetUid = setupPotionCombat(fire);
 
-    // 把敌人压到 1 血
-    const st = S.getState();
-    const oneHp = { ...st.combat!.enemies[0], currentHp: 1, maxHp: 1 };
-    S.setState({ combat: { ...st.combat!, enemies: [oneHp] } });
+  // 把敌人压到 1 血，然后等待胜利动画结束。
+  const before = S.getState();
+  const oneHp = { ...before.combat!.enemies[0], currentHp: 1, maxHp: 1 };
+  S.setState({ combat: { ...before.combat!, enemies: [oneHp] } });
+  S.getState().usePotion(0, targetUid);
+  const afterHit = S.getState().combat;
+  eq(area, '火焰药水击杀唯一敌人', afterHit && isCombatOver(afterHit), 'victory');
+  if (!await waitUntil(area, () => S.getState().phase === 'reward')) return;
 
-    S.getState().usePotion(0, targetUid);
-
-    setTimeout(() => {
-      const after = S.getState();
-      if (after.phase !== 'reward') {
-        fail(area, `用药水击杀最后一个敌人后没有结算胜利（phase=${after.phase}，combat=${after.combat ? '仍然存在' : 'null'}）`);
-      }
-      checks++;
-      resolve();
-    }, 900);
-  });
+  const reward = S.getState();
+  eq(area, '领取前金币保持原值', reward.player.gold, before.player.gold);
+  reward.takeGold();
+  eq(area, '领取时金币只入账一次', S.getState().player.gold, before.player.gold + reward.rewardGold);
 }
 
 // ============================================================
@@ -1219,7 +1217,7 @@ async function checkRunPersistence(): Promise<void> {
   if (!firstNode) { fail(area, '地图没有可前往的起始节点'); return; }
   S.getState().visitNode(firstNode.id);
 
-  // 订阅里的落盘是节流写入（见 ANIM.runSaveThrottleMs），轮询等它出现
+  // 进入房间后应已经提交存档。
   await waitUntil('跑局存档写入 localStorage', () =>
     !!(globalThis as any).localStorage?.getItem('sts_run'));
 
@@ -1263,6 +1261,7 @@ async function checkRunPersistence(): Promise<void> {
     player: { ...before.player, hp: 1, gold: 0, deck: [] },
     combatsThisAct: 999,
   });
+  localStorage.setItem('sts_run', raw);
   S.getState().continueRun();
 
   const after = S.getState();
@@ -1324,7 +1323,7 @@ async function checkRunPersistence(): Promise<void> {
   const c2 = S.getState().combat;
   if (!c2) {
     fail(area, '战斗中途存档恢复后战斗丢失');
-  } else if (c2.animating || !c2.isPlayerTurn || c2.cardSelect) {
+  } else if (c2.animating || !c2.isPlayerTurn || c2.cardSelect?.reason !== 'discard') {
     fail(area, '战斗中途存档恢复后卡在不可操作状态'
       + `（animating=${c2.animating} isPlayerTurn=${c2.isPlayerTurn} cardSelect=${!!c2.cardSelect}）`);
   } else {
@@ -1332,6 +1331,136 @@ async function checkRunPersistence(): Promise<void> {
   }
 
   S.getState().discardSavedRun();
+}
+
+async function checkCommittedRunActions() {
+  const area = '回合断点与奖励幂等';
+  const store = useGame;
+  store.getState().startGame('ironclad', 0, '178654');
+  eq(area, '数字种子可直接重放', store.getState().seed, 178654);
+  store.getState().visitNode(getAvailableNodes(store.getState().map)[0].id);
+  const initial = store.getState();
+  const first = initial.combat!.enemies[0];
+  store.setState({ combat: { ...initial.combat!, enemies: [first, { ...first, uid: 'e_9000000' }] } });
+  store.getState().endPlayerTurn();
+  store.getState().endPlayerTurn();
+  if (!await waitUntil('第一名敌人已经结算', () => store.getState().enemyTurn?.remaining.length === 1)) return;
+  const checkpoint = localStorage.getItem('sts_run')!;
+  const snapshot = () => {
+    const state = store.getState();
+    return JSON.stringify([state.combat?.playerHp, state.combat?.turn,
+      state.combat?.hand.map(card => card.id), state.combat?.enemies.map(enemy => enemy.moveHistory), state.rng.getState()]);
+  };
+  if (!await waitUntil('原回合结束', () => store.getState().combat?.turn === 2)) return;
+  const expected = snapshot();
+  localStorage.setItem('sts_run', checkpoint);
+  store.getState().continueRun();
+  if (!await waitUntil('恢复回合结束', () => store.getState().combat?.turn === 2)) return;
+  eq(area, '读档后只执行剩余敌人并保留随机序列', snapshot(), expected);
+
+  const card = { ...getCard('strike_r')!, uid: nextCardUid(), upgraded: false, upgradeCount: 0 };
+  const { player } = store.getState();
+  store.setState({ phase: 'reward', combat: null, rewardCards: [card], rewardGold: 20, rewardRelic: null, rewardPotion: null });
+  store.getState().chooseRewardCard(card);
+  store.getState().chooseRewardCard(card);
+  store.getState().continueRun();
+  store.getState().takeGold();
+  store.getState().takeGold();
+  eq(area, '牌和金币只领取一次', `${store.getState().player.deck.length}/${store.getState().player.gold}`, `${player.deck.length + 1}/${player.gold + 20}`);
+  store.setState({ phase: 'boss_victory' });
+  store.getState().continueRun();
+  eq(area, '首领结算可以续玩', store.getState().phase, 'boss_victory');
+  store.getState().nextAct();
+  store.getState().nextAct();
+  eq(area, '跨幕只执行一次', store.getState().act, 2);
+
+  for (const version of [1, 2]) {
+    store.getState().startGame('watcher', 0, '5078');
+    const legacy = JSON.parse(localStorage.getItem('sts_run')!);
+    legacy.v = version;
+    delete legacy.state.enemyTurn;
+    delete legacy.state.pendingRelicPickup;
+    delete legacy.state.firstActContract;
+    delete legacy.state.visitedRegionalEvents;
+    if (version === 1) delete legacy.state.player.runMode;
+    localStorage.setItem('sts_run', JSON.stringify(legacy));
+    store.getState().continueRun();
+    eq(area, `旧存档 v${version} 能恢复`, [store.getState().phase, store.getState().seed, store.getState().player.runMode].join('/'),
+      `map/5078/${version === 1 ? 'relaxed' : 'standard'}`);
+  }
+}
+
+async function checkRegionalActOne() {
+  const area = '第一幕地区、交易与路线';
+  for (const region of ['foundry', 'saltworks'] as const) {
+    const rules = ACT_ONE_REGIONS[region];
+    let invalid = 0;
+    for (let seed = 1; seed <= 32; seed++) {
+      const map = generateMap(seed, 1, { region });
+      const reach = new Set<string>(['boss']);
+      for (const node of map.nodes) if (node.edges.some(id => reach.has(id))) reach.add(node.id);
+      if (map.bossId !== rules.boss || !map.nodes.some(node => node.type === 'elite') || reach.size !== map.nodes.length) invalid++;
+    }
+    eq(area, `${region} 32 个种子均有可达首领与精英`, invalid, 0);
+    const rng = new RNG(555);
+    eq(area, `${region} 首领与地图一致`, spawnEnemiesWithMeta('boss', 1, rng, 0, { region }).enemies[0]?.def.id, rules.boss);
+    const allEncounters = [...rules.early, ...rules.late].flat();
+    eq(area, `${region} 遭遇数据完整`, allEncounters.every(id => !!getEnemy(id)), true);
+  }
+
+  const store = useGame;
+  store.getState().startGame('defect', 0, 'SHAFT012', 'standard', true);
+  store.getState().continueRun();
+  eq(area, '出发界面可续玩', store.getState().phase, 'departure');
+  store.getState().chooseDeparture('saltworks', 'temper');
+  eq(area, '交易应用到招牌牌', !!store.getState().player.deck.find(card => card.id === 'zap')?.upgraded, true);
+  const regionState = store.getState();
+  store.getState().chooseDeparture('foundry', 'supplies');
+  eq(area, '选择路线后重复操作不扣资源', store.getState().player.gold, regionState.player.gold);
+  eq(area, '已选地区', store.getState().map.region, 'saltworks');
+  store.getState().visitNode(getAvailableNodes(store.getState().map)[0].id);
+  const upgradedZap = store.getState().player.deck.find(card => card.id === 'zap')!;
+  eq(area, '淬火后的电击使用升级后的费用', getCardCost(upgradedZap, store.getState().combat!), 0);
+
+  store.getState().startGame('ironclad', 0, 'SHAFT012', 'standard', true);
+  store.getState().chooseDeparture('foundry', 'contract');
+  const map = store.getState().map;
+  const start = getAvailableNodes(map)[0];
+  store.setState({ map: { ...map, nodes: map.nodes.map(node => node.id === start.id ? { ...node, type: 'elite' } : node) } });
+  store.getState().visitNode(start.id);
+  const { combat, player, rng } = store.getState();
+  const fire = POTIONS.find(potion => potion.id === 'fire_potion')!;
+  const foe = { ...combat!.enemies[0], currentHp: 1, block: 0, buffs: [] };
+  const expected = CONTRACT_REWARD + computeCombatGold(new RNG(rng.getState()).int(10, 25), 'elite', 0);
+  store.setState({ player: { ...player, potions: [fire] }, combat: { ...combat!, enemies: [foe] } });
+  store.getState().usePotion(0, foe.uid);
+  if (!await waitUntil('精英委托兑现', () => store.getState().phase === 'reward')) return;
+  eq(area, '精英额外金币结算', store.getState().rewardGold, expected);
+  eq(area, '完成后清除委托', store.getState().firstActContract, false);
+  store.getState().continueRun();
+  eq(area, '读档后奖励保留原数值', store.getState().rewardGold, expected);
+  console.log(`  [${area}] 两条地区以 64 张地图验证，交易与精英委托已实调`);
+}
+
+function checkSeededDraftAndOrbs() {
+  const area = '种子战斗与能量球';
+  const rng = new RNG(58);
+  const silent = makePlayer('silent');
+  const combat = initCombat(silent, [simpleEnemy(rng)], rng);
+  const dagger = { ...getCard('dagger_throw')!, uid: nextCardUid(), upgraded: false, upgradeCount: 0 };
+  const one = silent.deck[0];
+  const other = silent.deck[1];
+  const played = playCard({ ...combat, hand: [dagger, one], drawPile: [other, silent.deck[2]] }, dagger.uid, combat.enemies[0].uid, silent, combat.relics, rng);
+  const settled = resolveCardSelect({ ...played, cardSelect: { ...played.cardSelect!, selected: [one.uid] } }, rng);
+  eq(area, '匕首投掷只抽一次', settled.drawPile.length, 1);
+
+  const defect = makePlayer('defect');
+  const duel = initCombat(defect, [simpleEnemy(rng), simpleEnemy(rng, 'monster', 1)], rng);
+  const charged = channelOrb({ ...duel, orbs: [], playerBuffs: [{ id: 'focus', amount: 1 }] }, 'lightning', 1, rng);
+  const result = (seed: number) => triggerOrbPassives(charged, new RNG(seed)).enemies.map(enemy => enemy.currentHp).join(',');
+  eq(area, '闪电目标可按种子重算', result(710), result(710));
+  const all = triggerOrbPassives({ ...charged, playerBuffs: [...charged.playerBuffs, { id: 'electrodynamics', amount: 1 }] }, new RNG(710));
+  eq(area, '电动力学和当前集中共同生效', all.enemies.map((enemy, index) => charged.enemies[index].currentHp - enemy.currentHp).join(','), '3,3');
 }
 
 
@@ -3238,299 +3367,45 @@ function checkNewMonsters() {
 // ============================================================
 
 /** 收集某一幕遭遇组引用到的全部敌人 id（与 encounters.ts::encounterEnemyIds 同一套展开规则） */
-function encounterIdsOfAct(act: number): string[] {
-  const out = new Set<string>();
-  const t = ENCOUNTERS[act];
-  if (!t) return [];
-  for (const enc of [...t.easy, ...t.hard]) {
-    for (const slotSet of enc.variants ?? [enc.slots ?? []]) {
-      for (const s of slotSet) {
-        if (s.id) out.add(s.id);
-        for (const id of s.pickOne ?? []) out.add(id);
-        for (const b of s.bag ?? []) out.add(b.id);
-        if (s.pick === 'louse') { out.add('green_louse'); out.add('red_louse'); }
-      }
-    }
-  }
-  return [...out];
-}
-
 function checkSprites() {
-  const area = '怪物立绘';
-
-  // ---- 1. 第二 / 第三幕的精英与首领全部有专属立绘 ----
-  {
-    const missing: string[] = [];
-    for (const def of ENEMIES) {
-      const acts = def.acts ?? [];
-      const highTier = def.isBoss || def.isElite;
-      if (!highTier) continue;
-      if (!acts.some(a => a >= 2) && !def.bossParty?.length) continue;
-      if (!SPRITE_IDS.includes(def.id)) missing.push(`${def.id}(${def.name})`);
-    }
-    checks++;
-    if (missing.length > 0) {
-      fail(area, `第二/三幕的精英或首领没有专属立绘，会落到兜底：${missing.join('、')}`);
-    } else {
-      console.log(`  [${area}] 第二/三幕的精英与首领全部有专属立绘`);
-    }
+  const area = '全量美术';
+  const roster = new Set(ENEMIES.map(enemy => enemy.id));
+  const missing = [...roster].filter(id => !Object.hasOwn(SPRITE_BOX, id));
+  eq(area, '怪物都接上新立绘', missing.join(','), '');
+  const orphaned = SPRITE_IDS.filter(id => !roster.has(id));
+  eq(area, '没有过期立绘条目', orphaned.join(','), '');
+  const cellKeys = new Set();
+  let outOfBounds = 0;
+  for (const id of roster) {
+    const sprite = getSprite(id);
+    const [x, y, width, height] = sprite.box;
+    cellKeys.add([sprite.sheet, ...sprite.box].join('/'));
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > SHEET_SIZE || y + height > SHEET_SIZE) outOfBounds++;
   }
+  eq(area, '裁切坐标不越界', outOfBounds, 0);
+  eq(area, '没有已知怪物共用裁切框', cellKeys.size, roster.size);
+  const overlap = Object.values(SPRITE_BOX).flatMap((a, index, sprites) => sprites.slice(index+1).filter(b => {
+    if (a.sheet !== b.sheet) return false;
+    const [x,y,w,h] = a.box, [bx,by,bw,bh] = b.box;
+    return x < bx+bw && x+w > bx && y < by+bh && y+h > by;
+  }));
+  eq(area, '立绘之间不互相切入', overlap.length, 0);
+  for (const file of Object.values(SHEET_FILE)) eq(area, '立绘文件 ' + file, existsSync('public/img/' + file), true);
 
-  // ---- 2. Boss 战同伴 / 召唤物也有立绘（否则战斗中会突然出现邪教徒）----
-  {
-    const minions = ['deca', 'bronze_orb', 'torch_head', 'dagger'];
-    const missing = minions.filter(id => !SPRITE_IDS.includes(id));
-    checks++;
-    if (missing.length > 0) fail(area, `以下同伴/召唤物没有立绘：${missing.join('、')}`);
-    else console.log(`  [${area}] Boss 同伴与召唤物（${minions.join('、')}）均有立绘`);
+  const paintings = ALL_CARDS.map(getCardArtwork);
+  eq(area, '每张卡均拥有完整插画位', paintings.filter(art => art.tile < 0 || art.tile > 15).length, 0);
+  eq(area, '每张卡具有独立的画面构图参数', new Set(paintings.map(art => art.signature)).size, ALL_CARDS.length);
+  for (const file of Object.values(CARD_ART_FILES)) eq(area, '插画文件 ' + file, existsSync('public/img/ash-visual/' + file), true);
+  const newPaintings = paintings.filter(art => art.dedicated);
+  eq(area, '新插画与实际卡牌一一对应', newPaintings.length, Object.values(CARD_PAINTINGS).flat().length);
+  eq(area, '新插画没有共用单元格', new Set(newPaintings.map(art => art.signature)).size, newPaintings.length);
+  for (const [atlas, cards] of Object.entries(CARD_PAINTINGS)) {
+    eq(area, atlas + ' 画板有 16 个位置', cards.length, 16);
+    eq(area, atlas + ' 画板可载入', existsSync('src/assets/cards-' + atlas + '.webp'), true);
   }
-
-  // ---- 3. 所有坐标框都落在图内 ----
-  {
-    let bad = 0;
-    for (const [id, ref] of Object.entries(SPRITE_BOX)) {
-      const [x, y, w, h] = ref.box;
-      if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > SHEET_SIZE || y + h > SHEET_SIZE) {
-        fail(area, `${id} 的立绘框超出 ${SHEET_SIZE}×${SHEET_SIZE}：${ref.box.join(',')}`);
-        bad++;
-      }
-    }
-    checks++;
-    if (bad === 0) console.log(`  [${area}] ${SPRITE_IDS.length} 个立绘框均在素材表范围内`);
-  }
-
-  // ---- 4. 同一张素材表上的框不重叠 ----
-  //  · 完全相同的框 = 刻意的立绘复用（召唤物/同伴用召唤者的立绘），跳过
-  //  · 轻微重叠（≤ 较小框的 5%）= 相邻精灵的包围盒互相探入一点。
-  //    实测（见 .workbuddy 的 audit 脚本，逐像素统计「框内属于别的连通域的像素」）：
-  //      最严重的一对是黄蜂/骷髅骑士，探入 3px 宽（源图 481px → 显示 120px 时不足 1px，
-  //      肉眼不可见）；其余各对都更小。既有的 Monster.png 本身也有同类情况且更明显
-  //      （哨兵 15%、酸液中 7%），属于「包围盒裁切」这个方案的固有特性。
-  //    因此这里只报信息，不判失败。
-  //  · 明显重叠（> 5%）= 坐标分析算错了，判失败
-  {
-    let overlap = 0;
-    const notes: string[] = [];
-    const bySheet: Record<string, [string, number[]][]> = {};
-    for (const [id, ref] of Object.entries(SPRITE_BOX)) {
-      (bySheet[ref.sheet] ??= []).push([id, ref.box as unknown as number[]]);
-    }
-    for (const list of Object.values(bySheet)) {
-      for (let i = 0; i < list.length; i++) {
-        for (let j = i + 1; j < list.length; j++) {
-          const [idA, a] = list[i], [idB, b] = list[j];
-          if (a.join(',') === b.join(',')) continue;             // 刻意的立绘复用
-          const ox = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
-          const oy = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
-          if (ox <= 0 || oy <= 0) continue;
-          const ratio = (ox * oy) / Math.min(a[2] * a[3], b[2] * b[3]);
-          if (ratio <= 0.05) {
-            notes.push(`${idA}/${idB} 探入 ${ox}×${oy}px（${(ratio * 100).toFixed(1)}%）`);
-          } else {
-            fail(area, `${idA} 与 ${idB} 的立绘框明显重叠：${a.join(',')} vs ${b.join(',')}`);
-            overlap++;
-          }
-        }
-      }
-    }
-    checks++;
-    if (overlap === 0) {
-      console.log(`  [${area}] 同表内的立绘框互不重叠（刻意的复用已排除）`);
-      if (notes.length > 0) console.log(`  [${area}] 相邻精灵包围盒轻微探入（显示时不足 1px）：${notes.join('；')}`);
-    }
-  }
-
-  // ---- 4.5 三张素材表的具名框必须**全部投入使用**（防「换了映射后漏掉一张」）----
-  //  这条是从「12 张 m2 立绘全部用上」一般化来的：以前只查 m2，于是 m3 接了 12 张却
-  //  有一张没挂上去，也不会有人发现。现在三张表一视同仁。
-  {
-    const tables: [string, Record<string, [number, number, number, number]>][] = [
-      [SHEET_FILE.m1, M1_BOX],
-      [SHEET_FILE.m2, M2_BOX],
-      [SHEET_FILE.m3, M3_BOX],
-    ];
-    const bad: string[] = [];
-    const lines: string[] = [];
-    for (const [file, box] of tables) {
-      const keys = Object.keys(box);
-      const boxSet = new Set(keys.map(k => box[k].join(',')));
-      const used = new Set<string>();
-      for (const ref of Object.values(SPRITE_BOX)) {
-        const key = ref.box.join(',');
-        if (boxSet.has(key)) used.add(key);
-      }
-      const unused = keys.filter(k => !used.has(box[k].join(',')));
-      if (unused.length > 0) bad.push(`${file} 的 ${unused.join('、')} 没有任何敌人使用`);
-      lines.push(`${file} ${keys.length - unused.length}/${keys.length}`);
-    }
-    checks++;
-    if (bad.length > 0) fail(area, `素材表上有具名框没被任何敌人使用：${bad.join('；')}`);
-    else console.log(`  [${area}] 三张素材表的具名框全部投入使用（${lines.join('、')}）`);
-  }
-
-  // ---- 5. 高等级素材（Monster2）12 张全部用上，且**分布在三幕** ----
-  // 这批素材是高等级怪，但「全挤在第二/三幕」会让第一幕清一色 m1 立绘；
-  // 与第一幕的 the_guardian / sentry / lagavulin 成对对调后分布为 3 / 4 / 5。
-  {
-    const boxToKey = new Map<string, string>();
-    for (const k of Object.keys(M2_BOX)) boxToKey.set(M2_BOX[k].join(','), k);
-    const actsOf = new Map<string, readonly number[]>();
-    for (const def of ENEMIES) actsOf.set(def.id, def.acts ?? []);
-
-    const used = new Map<string, string[]>();      // m2 具名框 → 使用它的敌人 id
-    const m2Acts = new Map<number, string[]>();    // 幕 → 用了 m2 立绘的敌人 id
-
-    for (const [id, ref] of Object.entries(SPRITE_BOX)) {
-      if (ref.sheet !== 'm2') continue;
-      const key = boxToKey.get(ref.box.join(','));
-      if (!key) {
-        fail(area, `${id} 挂在 m2 表上，但框 ${ref.box.join(',')} 不在 M2_BOX 里（坐标写错了？）`);
-        continue;
-      }
-      if (!used.has(key)) used.set(key, []);
-      used.get(key)!.push(id);
-      for (const a of actsOf.get(id) ?? []) {
-        if (!m2Acts.has(a)) m2Acts.set(a, []);
-        m2Acts.get(a)!.push(id);
-      }
-    }
-
-    const unused = Object.keys(M2_BOX).filter(k => !used.has(k));
-    checks++;
-    if (unused.length > 0) fail(area, `以下高等级素材没有任何敌人使用：${unused.join('、')}`);
-    else console.log(`  [${area}] ${Object.keys(M2_BOX).length} 张 Monster2 立绘全部投入使用`);
-
-    const emptyActs = [1, 2, 3].filter(a => (m2Acts.get(a) ?? []).length === 0);
-    const describe = (a: number) => (m2Acts.get(a) ?? []).join('、') || '无';
-    checks++;
-    if (emptyActs.length > 0) {
-      fail(area, `第 ${emptyActs.join('、')} 幕没有任何高等级立绘（要求分布三幕）；`
-        + `实际 一幕 ${describe(1)} / 二幕 ${describe(2)} / 三幕 ${describe(3)}`);
-    } else {
-      console.log(`  [${area}] 高等级立绘分布三幕 —— 一幕 ${describe(1)}`
-        + ` / 二幕 ${describe(2)} / 三幕 ${describe(3)}`);
-    }
-  }
-
-  // ---- 6. 同伴 / 召唤物复用召唤者的立绘（按像素框判定，不看是否同一对象）----
-  {
-    const pairs: [string, string][] = [
-      ['deca', 'donu'],
-      ['bronze_orb', 'bronze_automaton'],
-      ['torch_head', 'the_collector'],
-      ['dagger', 'reptomancer'],
-    ];
-    const bad: string[] = [];
-    for (const [minion, owner] of pairs) {
-      const a = SPRITE_BOX[minion], b = SPRITE_BOX[owner];
-      if (!a || !b) { bad.push(`${minion}/${owner} 缺配置`); continue; }
-      if (a.sheet !== b.sheet || a.box.join(',') !== b.box.join(',')) {
-        bad.push(`${minion}(${a.sheet}) ≠ ${owner}(${b.sheet})`);
-      }
-    }
-    checks++;
-    if (bad.length > 0) fail(area, `召唤物与召唤者立绘不一致：${bad.join('、')}`);
-    else console.log(`  [${area}] 4 个同伴/召唤物均复用召唤者的立绘`);
-  }
-
-  // ---- 7. 兜底立绘必须**显式记账**（ART_DEBT），不能靠静默回退 ----
-  // 兜底本身不报错、日志也干净 —— 曾经就这样漏过：新增小史莱姆后，
-  // 第一幕的「小型史莱姆」遭遇直接显示成蓝色邪教徒，而这里只把它记成「信息项」，
-  // 949 项全绿里看不出来。改成「白名单制」后，新增敌人忘了配立绘会立刻 FAIL。
-  {
-    const undeclared = ENEMIES.filter(e => !SPRITE_IDS.includes(e.id) && !ART_DEBT.includes(e.id));
-    checks++;
-    if (undeclared.length > 0) {
-      fail(area, '以下敌人既没有专属立绘、也不在 ART_DEBT 里 —— 会静默落到兜底（邪教徒）立绘：'
-        + undeclared.map(e => `${e.name}(${e.id})`).join('、'));
-    } else {
-      console.log(`  [${area}] 每个敌人都要么有专属立绘、要么在 ART_DEBT 里显式记账`);
-    }
-
-    // 过期条目：ART_DEBT 里已有立绘的 id（补了素材却忘了删账）
-    const stale = ART_DEBT.filter(id => SPRITE_IDS.includes(id));
-    checks++;
-    if (stale.length > 0) fail(area, `ART_DEBT 里这些敌人其实已有立绘，应删掉条目：${stale.join('、')}`);
-    else console.log(`  [${area}] ART_DEBT 无过期条目`);
-
-    // 幽灵条目：id 根本不是敌人（改名/删除后留下的）
-    const ghost = ART_DEBT.filter(id => !ENEMIES.some(e => e.id === id));
-    checks++;
-    if (ghost.length > 0) fail(area, `ART_DEBT 里这些 id 不是任何敌人：${ghost.join('、')}`);
-    else console.log(`  [${area}] ART_DEBT 条目都对应真实敌人`);
-
-    console.log(`  [${area}] ART_DEBT（暂用兜底立绘）${ART_DEBT.length} 个：`
-      + ART_DEBT.map(id => (ENEMIES.find(e => e.id === id)?.name ?? id)).join('、'));
-  }
-
-  // ---- 8. 第一幕遭遇组里不许出现兜底立绘（玩家的第一印象）----
-  // 判据用「有没有立绘」而不是「在不在 ART_DEBT 里」：后者会漏掉
-  // 「根本没配、也忘了记账」的情况（正是当初小史莱姆那种漏法）。
-  {
-    const act1 = encounterIdsOfAct(1);
-    const bad = act1.filter(id => !SPRITE_IDS.includes(id));
-    checks++;
-    if (bad.length > 0) {
-      fail(area, `第一幕遭遇组里这些敌人没有立绘、会落到兜底（邪教徒）：${bad.join('、')}`);
-    } else {
-      console.log(`  [${area}] 第一幕遭遇组引用的 ${act1.length} 个敌人全部有立绘（无兜底）`);
-    }
-  }
-
-  // ---- 9. 共用同一张立绘的「同族」必须能被区分（色调 / 体型）----
-  // 小鬼帮 5 只共用大颚虫的图，原版这 5 只颜色各异 —— 靠 filter 还原，
-  // 不加的话会在同一场战斗里出现 5 个一模一样的小鬼。
-  {
-    const gang = ['fat_gremlin', 'sneaky_gremlin', 'mad_gremlin', 'shield_gremlin', 'gremlin_wizard'];
-    const seen = new Map<string, string>();
-    const dup: string[] = [];
-    for (const id of gang) {
-      const s = SPRITE_BOX[id];
-      if (!s) { dup.push(`${id} 缺配置`); continue; }
-      const key = `${s.sheet}|${s.box.join(',')}|${s.filter ?? ''}|${s.scale ?? 1}`;
-      const prev = seen.get(key);
-      if (prev) dup.push(`${id} 与 ${prev} 完全同图`);
-      else seen.set(key, id);
-    }
-    checks++;
-    if (dup.length > 0) fail(area, `小鬼帮成员彼此无法区分：${dup.join('、')}`);
-    else console.log(`  [${area}] 小鬼帮 ${gang.length} 只共用一张立绘但两两可区分（色调不同）`);
-  }
-
-  // ---- 10. 借调体型的单调性：小 < 中 < 大（且确实共用同一张立绘）----
-  {
-    const scaleOf = (id: string) => SPRITE_BOX[id]?.scale ?? 1;
-    const boxOf = (id: string) => SPRITE_BOX[id]?.box.join(',');
-    const trios: [string, string, string][] = [
-      ['acid_slime_s', 'acid_slime_m', 'acid_slime_l'],
-      ['spike_slime_s', 'spike_slime_m', 'spike_slime_l'],
-    ];
-    const bad: string[] = [];
-    for (const [s, m, l] of trios) {
-      if (boxOf(s) !== boxOf(m) || boxOf(m) !== boxOf(l)) {
-        bad.push(`${s}/${m}/${l} 没有共用同一张立绘（借调关系断了）`);
-      }
-      const [a, b, c] = [scaleOf(s), scaleOf(m), scaleOf(l)];
-      if (!(a < b && b < c)) bad.push(`${s}/${m}/${l} 体型不是递增：${a}/${b}/${c}`);
-    }
-    checks++;
-    if (bad.length > 0) fail(area, `史莱姆体型档位有问题：${bad.join('；')}`);
-    else {
-      console.log(`  [${area}] 史莱姆三档共用一张立绘且体型递增`
-        + `（小 ${scaleOf('acid_slime_s')} / 中 ${scaleOf('acid_slime_m')} / 大 ${scaleOf('acid_slime_l')}）`);
-    }
-  }
+  console.log(`  [${area}] ${roster.size} 个独立怪物立绘，${paintings.length} 张卡牌全覆盖`);
 }
 
-// ============================================================
-// main
-// ============================================================
-// ============================================================
-// Boss / 精英核心机制
-//   时空扭曲（时间吞噬者）· 隔回合无形（复仇女神）· 集结+爪牙（小鬼头目）
-//   · 生命链接（暗灵）· 好奇（觉醒者）
-// 数值全部取自 slaythespire.wiki.gg 原文，见各条注释里的引文。
-// ============================================================
 function checkBossMechanics() {
   const area = 'Boss/精英机制';
 
@@ -4887,6 +4762,181 @@ function checkMoveAscCoverage() {
   }
 }
 
+function mechanicsCard(id: string, upgraded = false): CardInstance {
+  return { ...getCard(id)!, uid: nextCardUid(), upgraded, upgradeCount: Number(upgraded) };
+}
+
+function checkMechanicsInteractions() {
+  const area = '卡牌机制与敌人节奏';
+  const rng = new RNG(59382);
+  const player = { ...makePlayer('defect'), deck: [], relics: [] };
+  const enemy = { ...simpleEnemy(rng), currentHp: 300, maxHp: 300, block: 0, buffs: [] };
+  const base = { ...initCombat(player, [enemy], rng), orbs: [], energy: 12 };
+  const play = (state: CombatState, card: CardInstance) =>
+    playCard(state, card.uid, card.target === 'enemy' ? enemy.uid : null, player, [], rng);
+  const pick = (state: CombatState, card: CardInstance) =>
+    resolveCardSelect({ ...state, cardSelect: { ...state.cardSelect!, selected: [card.uid] } }, rng);
+
+  const pain = mechanicsCard('feel_no_pain', true);
+  const embrace = mechanicsCard('dark_embrace');
+  const red = mechanicsCard('seeing_red');
+  const strike = mechanicsCard('strike_r');
+  const powers = play(play({ ...base, hand: [pain, embrace, red], drawPile: [strike] }, pain), embrace);
+  eq(area, '消耗能力仅在消耗时触发', [powers.playerBlock, powers.drawPile.length].join(','), '0,1');
+  eq(area, '已打出的能力退出牌堆循环', [powers.discardPile.length, powers.exhaustPile.length].join(','), '0,0');
+  const exhausted = play(powers, red);
+  eq(area, '实际消耗触发格挡和抽牌', [exhausted.playerBlock, exhausted.hand[0]?.uid, exhausted.exhaustPile[0]?.uid].join(','), `4,${strike.uid},${red.uid}`);
+  const wind = mechanicsCard('second_wind');
+  const dazed = mechanicsCard('dazed');
+  const grit = mechanicsCard('true_grit', true);
+  const gust = play({ ...powers, hand: [wind, dazed, grit, strike], drawPile: [] }, wind);
+  eq(area, '喘息仅消耗非攻击牌并逐张获得格挡', [gust.playerBlock, gust.hand[0]?.uid, gust.exhaustPile.length].join(','), `18,${strike.uid},2`);
+  const gritChoice = play({ ...base, hand: [grit, dazed, strike] }, grit);
+  eq(area, '升级坚毅可指定消耗对象', pick(gritChoice, dazed).exhaustPile[0]?.uid, dazed.uid);
+  const randomGrit = mechanicsCard('true_grit');
+  eq(area, '坚毅随机消耗的牌入消耗堆', play({ ...base, hand: [randomGrit, dazed] }, randomGrit).exhaustPile[0]?.uid, dazed.uid);
+
+  const survivor = mechanicsCard('survivor');
+  const tactician = mechanicsCard('tactician');
+  const sneak = mechanicsCard('sneaky_strike');
+  const eviscerate = mechanicsCard('eviscerate');
+  const discardFixture = { ...base, hand: [survivor, tactician, sneak, eviscerate] };
+  eq(area, '弃牌前偷袭照常支付', play(discardFixture, sneak).energy, 10);
+  const discarded = pick(play(discardFixture, survivor), tactician);
+  eq(area, '主动弃战术家回能、挖心降费', [discarded.energy, getCardCost(eviscerate, discarded)].join(','), '12,2');
+  eq(area, '弃牌后偷袭返还 2 能量', play(discarded, sneak).energy, 12);
+
+  const dualcast = mechanicsCard('dualcast');
+  const withOrbs = channelOrb(channelOrb({ ...base, hand: [dualcast] }, 'frost', 1, rng), 'lightning', 1, rng);
+  const evoked = play(withOrbs, dualcast);
+  eq(area, '双重施放仅移除一球并引发两次', [enemy.currentHp - evoked.enemies[0].currentHp, evoked.orbs.map(orb => orb.type)].join(','), '16,frost');
+  const bias = mechanicsCard('biased_cognition');
+  const defrag = mechanicsCard('defragment');
+  const storm = mechanicsCard('storm');
+  const charged = play({ ...base, hand: [storm, bias, defrag] }, storm);
+  eq(area, '第一张风暴只设置状态', charged.orbs.length, 0);
+  const focused = play(charged, bias);
+  const locked = play(focused, defrag);
+  eq(area, '偏见认知只加 4 集中并阻止其他集中来源', [getBuff(focused.playerBuffs, 'focus'), getBuff(locked.playerBuffs, 'focus')].join(','), '4,4');
+  eq(area, '风暴对每张后续能力引导一球', locked.orbs.map(orb => orb.type).join(','), 'lightning,lightning');
+
+  const battery = mechanicsCard('charge_battery');
+  const echofied = { ...base, playerBuffs: [{ id: 'echo_form' as const, amount: 1 }] };
+  const echoed = play({ ...echofied, hand: [battery] }, battery);
+  eq(area, '回声重放充电电池两次且只付一次费', [echoed.energy, echoed.playerBlock, getBuff(echoed.playerBuffs, 'outmaneuver'), echoed.discardPile.length].join(','), '11,14,2,1');
+  const next = finishEnemyTurn(prepareEnemyTurn(channelOrb(echoed, 'plasma', 1, rng), rng), rng);
+  eq(area, '充电电池与等离子均在重置后增加能量', next.energy, next.maxEnergy + 3);
+  const echoChoice = play({ ...echofied, hand: [survivor, tactician, strike] }, survivor);
+  eq(area, '回声等待首个选牌', echoChoice.pendingEcho?.card.uid, survivor.uid);
+  const secondChoice = pick(echoChoice, tactician);
+  eq(area, '回声打开第二次独立弃牌', [secondChoice.cardSelect?.reason, secondChoice.playerBlock].join(','), 'discard,16');
+  const echoDone = pick(secondChoice, strike);
+  eq(area, '两次选择只产生一张幸存者实体', [echoDone.cardSelect, echoDone.pendingEcho, echoDone.discardPile.length, new Set(echoDone.discardPile.map(card => card.uid)).size].join(','), ',,3,3');
+  const havoc = mechanicsCard('havoc');
+  const anotherStrike = mechanicsCard('strike_r');
+  const havocEcho = play({ ...echofied, hand: [havoc], drawPile: [anotherStrike, strike] }, havoc);
+  eq(area, '回声重放浩劫而且两次各取抽牌堆顶', [havocEcho.drawPile.length, havocEcho.exhaustPile.map(card => card.uid).join(','), havocEcho.discardPile[0]?.uid].join('|'), `0|${strike.uid},${anotherStrike.uid}|${havoc.uid}`);
+
+  const empty = mechanicsCard('empty_body');
+  eq(area, '空体退出愤怒', play({ ...base, stance: 'wrath', hand: [empty] }, empty).stance, 'none');
+  const retain = prepareEnemyTurn({ ...base, hand: [strike, grit, dazed], playerBuffs: [{ id: 'equilibrium', amount: 1 }] }, rng);
+  eq(area, '保留、弃置、虚无消耗各自独立', [retain.retainedHand[0]?.uid, retain.discardPile[0]?.uid, retain.exhaustPile[0]?.uid].join(','), `${strike.uid},${grit.uid},${dazed.uid}`);
+
+  const staticCard = mechanicsCard('static_discharge');
+  const attacker = { ...enemy, nextMoveId: 'combo', intent: { type: 'attack' as const, damage: 3, hits: 2, description: '' } };
+  const staticOn = play({ ...base, enemies: [attacker], hand: [staticCard] }, staticCard);
+  const defend = executeOneEnemyAction({ ...staticOn, playerBlock: 100 }, attacker.uid, rng);
+  eq(area, '完整格挡不会触发静电放电', defend.orbs.length, 0);
+  const hit = executeOneEnemyAction(staticOn, attacker.uid, rng);
+  eq(area, '静电放电按实际受伤段数触发', hit.orbs.length, 2);
+
+  for (const def of ORIGINAL_ACT_ONE_ENEMIES) {
+    let active = createEnemy(def, 0, rng);
+    const cycle = def.moves.map(move => move.id).join(',');
+    for (let turn = 0; turn < def.moves.length * 2; turn++) {
+      active = { ...active, moveHistory: [...active.moveHistory, active.nextMoveId!] };
+      active = pickNextMove(active, rng);
+    }
+    eq(area, `${def.name}循环两轮`, active.moveHistory.join(','), `${cycle},${cycle}`);
+  }
+  const cultist = setIntentFromNextMove(createEnemy(getEnemy('cultist')!, 17, rng));
+  let ritual = executeOneEnemyAction({ ...base, enemies: [cultist], ascension: 17 }, cultist.uid, rng);
+  eq(area, '邪教徒高进阶获得 5 层仪式', getBuff(ritual.enemies[0].buffs, 'ritual'), 5);
+  for (let turn = 0; turn < 7; turn++) {
+    const intent = pickNextMove(ritual.enemies[0], rng);
+    ritual = executeOneEnemyAction({ ...ritual, playerBlock: 999, enemies: [setIntentFromNextMove(intent)] }, cultist.uid, rng);
+  }
+  eq(area, '邪教徒只吟唱一次并持续成长', [getBuff(ritual.enemies[0].buffs, 'strength'), ritual.enemies[0].moveHistory.filter(move => move === 'incantation').length].join(','), '40,1');
+}
+
+async function checkForcedTurnAndRewardChoices() {
+  const area = '强制回合与战利品选择';
+  const store = useGame;
+  store.getState().startGame('silent', 0, 'MECHANICS');
+  store.getState().visitNode(getAvailableNodes(store.getState().map)[0].id);
+  const combat = store.getState().combat!;
+  const rng = store.getState().rng;
+  const timed = setIntentFromNextMove(pickNextMove(createEnemy(getEnemy('time_eater')!, 0, rng), rng));
+  const survivor = mechanicsCard('survivor');
+  const spare = mechanicsCard('strike_g');
+  store.setState({ combat: { ...combat, hand: [survivor, spare], enemies: [{ ...timed, buffs: applyBuff(timed.buffs, 'time_warp', TIME_WARP_TRIGGER - 1) }] } });
+  store.getState().playCardFromHand(survivor.uid, null);
+  eq(area, '第 12 张牌入账后保留强制回合与必选项', [store.getState().combat?.endTurnRequested, store.getState().combat?.cardSelect?.reason].join(','), 'true,discard');
+  store.getState().cancelCardSelect();
+  store.getState().playCardFromHand(spare.uid, timed.uid);
+  eq(area, '等待结算时无法跳过必选项或继续打牌', [store.getState().combat?.cardSelect?.reason, store.getState().combat?.hand[0]?.uid].join(','), `discard,${spare.uid}`);
+  store.getState().continueRun();
+  eq(area, '读档恢复必选弃牌和强制结束标志', [store.getState().combat?.endTurnRequested, store.getState().combat?.cardSelect?.reason].join(','), 'true,discard');
+  store.getState().toggleCardSelect(spare.uid);
+  store.getState().confirmCardSelect();
+  eq(area, '选牌完毕后到回合结算前继续锁定', store.getState().combat?.endTurnRequested, true);
+  store.getState().continueRun();
+  if (!await waitUntil('读档后强制结束回合', () => store.getState().combat?.turn === 2)) return;
+  eq(area, '只执行一次敌人回合', store.getState().combat?.enemies[0].moveHistory.length, 1);
+  eq(area, '下个回合清除强制结束标志', Boolean(store.getState().combat?.endTurnRequested), false);
+
+  store.getState().startGame('ironclad', 0, 'RELICMECHANICS');
+  const start = store.getState();
+  const node = getAvailableNodes(start.map)[0];
+  store.setState({ map: { ...start.map, nodes: start.map.nodes.map(entry => entry.id === node.id ? { ...entry, type: 'boss' } : entry) } });
+  store.getState().visitNode(node.id);
+  const boss = store.getState().combat!;
+  const fire = POTIONS.find(potion => potion.id === 'fire_potion')!;
+  const block = POTIONS.find(potion => potion.id === 'block_potion')!;
+  const energy = POTIONS.find(potion => potion.id === 'energy_potion')!;
+  store.setState({
+    player: { ...store.getState().player, potions: [fire] },
+    combat: { ...boss, enemies: [{ ...boss.enemies[0], currentHp: 1, block: 0, buffs: [] }], potions: [fire] },
+  });
+  store.getState().usePotion(0, boss.enemies[0].uid);
+  if (!await waitUntil('首领奖励出现', () => store.getState().phase === 'reward')) return;
+  const offers = store.getState().rewardRelicChoices;
+  eq(area, '首领生成三个不同遗物', new Set(offers.map(relic => relic.id)).size, 3);
+  store.getState().continueRun();
+  eq(area, '读档原样保存遗物选项', store.getState().rewardRelicChoices.map(relic => relic.id).join(','), offers.map(relic => relic.id).join(','));
+  const relicCount = store.getState().player.relics.length;
+  store.getState().takeRelic('invalid_offer');
+  eq(area, '非法遗物不能领取', store.getState().player.relics.length, relicCount);
+  if (!offers[0]) return;
+  store.getState().takeRelic(offers[0].id);
+  store.getState().takeRelic(offers[1]?.id);
+  eq(area, '只能领取选中的遗物一次', [store.getState().player.relics.length, store.getState().player.relics.at(-1)?.id].join(','), `${relicCount + 1},${offers[0].id}`);
+
+  const full = { ...store.getState().player, potions: [block, energy], potionSlots: 2 };
+  store.setState({ player: full, rewardPotion: fire, pickedRewards: { ...store.getState().pickedRewards, potionTaken: false } });
+  store.getState().takePotion();
+  store.getState().takePotion(2);
+  eq(area, '药水满槽时等待有效替换选择', store.getState().rewardPotion?.id, fire.id);
+  store.getState().takePotion(1);
+  store.getState().takePotion(0);
+  const potionIds = () => store.getState().player.potions.map(potion => potion?.id).join(',');
+  eq(area, '替换指定槽位且无法重复领取', potionIds(), `${block.id},${fire.id}`);
+  store.setState({ player: full, rewardPotion: fire, pickedRewards: { ...store.getState().pickedRewards, potionTaken: false } });
+  store.getState().skipRewardPotion();
+  eq(area, '跳过药水后保留原有药水', [potionIds(), store.getState().rewardPotion].join('|'), `${block.id},${energy.id}|`);
+  store.getState().discardSavedRun();
+}
+
 export default async function main() {
   console.log('=== sl 无头试玩验证 ===\n');
   checkData();
@@ -4924,6 +4974,11 @@ export default async function main() {
   await checkPrismaticShard();
   checkRunProgression();
   await checkRunPersistence();
+  await checkCommittedRunActions();
+  await checkRegionalActOne();
+  checkSeededDraftAndOrbs();
+  checkMechanicsInteractions();
+  await checkForcedTurnAndRewardChoices();
   checkAscension();
 
   const fails = findings.filter(f => f.level === 'FAIL');
@@ -4932,4 +4987,5 @@ export default async function main() {
   for (const f of fails) console.log(`  [FAIL] ${f.area} — ${f.msg}`);
   for (const f of warns) console.log(`  [WARN] ${f.area} — ${f.msg}`);
   if (fails.length === 0) console.log('  未发现阻断级问题。');
+  if (fails.length > 0) process.exitCode = 1;
 }

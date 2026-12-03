@@ -1,66 +1,60 @@
-// 角色立绘组件 - 使用精灵图素材表
-// 素材表：Player.png 1024x1024，2列×2行网格，每个单元 512x512（正方形）
-// 布局：
-//   行0: ironclad, silent
-//   行1: defect, watcher
-import type { CharacterId } from '../types';
+﻿import type { CharacterId } from '../types';
+import warriorArtwork from '../assets/ash-heroes.webp';
+import swordsmanArtwork from '../assets/heroes-longsword.webp';
+import assassinArtwork from '../assets/heroes-daggers.webp';
+import castingArtwork from '../assets/heroes-casting.webp';
 
-// 使用 import.meta.env.BASE_URL 拼接路径，确保 Vite base 配置生效
-const BASE = import.meta.env.BASE_URL; // 值为 '/rg/'
-const PLAYER_SHEET = `${BASE}img/Player.png`;
+export type HeroFrame = 'idle' | 'windup' | 'follow-through' | 'charge' | 'release' | 'parry';
+
+const cells = {
+  ironclad: [0, 0],
+  silent: [1, 0],
+  defect: [0, 1],
+  watcher: [1, 1],
+} satisfies Record<CharacterId, [column: number, row: number]>;
 
 interface PixelCharacterProps {
   type: CharacterId;
   size?: number;
   isAttacking?: boolean;
+  frame?: HeroFrame;
 }
 
-// 角色在精灵图中的行列位置 [row, col]
-const SPRITE_MAP: Record<CharacterId, [number, number]> = {
-  ironclad: [0, 0],
-  silent:   [0, 1],
-  defect:   [1, 0],
-  watcher:  [1, 1],
-};
+function heroFrame(type: CharacterId, frame: HeroFrame): [art: string, column: number, row: number] {
+  if (type === 'ironclad') {
+    if (frame === 'windup') return [swordsmanArtwork, 1, 0];
+    if (frame === 'follow-through') return [swordsmanArtwork, 0, 1];
+    if (frame === 'parry') return [swordsmanArtwork, 1, 1];
+    return [swordsmanArtwork, 0, 0];
+  }
+  if (type === 'silent' && (frame === 'windup' || frame === 'follow-through')) {
+    return [assassinArtwork, Number(frame === 'follow-through'), 1];
+  }
+  if (frame === 'charge' || frame === 'release') {
+    return [castingArtwork, Number(frame === 'release'), type === 'watcher' ? 0 : 1];
+  }
+  return [warriorArtwork, ...cells[type]];
+}
 
-// 精灵图网格规格
-const SHEET_COLS = 2;
-const SHEET_ROWS = 2;
-
-export function PixelCharacter({ type, size = 120, isAttacking }: PixelCharacterProps) {
-  const [row, col] = SPRITE_MAP[type];
-
-  // 用像素值精确定位，避免百分比在比例不匹配时错位
-  // Player.png 单元为 512x512 正方形，容器也用正方形
-  const unitW = size;
-  const unitH = size;
-  const sheetW = unitW * SHEET_COLS;
-  const sheetH = unitH * SHEET_ROWS;
-  const posX = -col * unitW;
-  const posY = -row * unitH;
+export function PixelCharacter({ type, size = 120, isAttacking, frame = 'idle' }: PixelCharacterProps) {
+  const [art, column, row] = heroFrame(type, frame);
+  const idle = frame === 'idle';
 
   return (
     <div
-      className="relative"
+      className={idle ? 'relative' : 'ash-hero-pose'}
+      data-hero-sprite={idle ? type : undefined}
+      data-hero-pose={idle ? undefined : frame}
+      aria-hidden="true"
       style={{
-        width: unitW,
-        height: unitH,
+        width: size,
+        height: size,
+        backgroundImage: 'url(' + art + ')',
+        backgroundSize: size * 2 + 'px ' + size * 2 + 'px',
+        backgroundPosition: -column * size + 'px ' + -row * size + 'px',
+        backgroundRepeat: 'no-repeat',
       }}
     >
-      {/* 角色精灵 */}
-      <div
-        style={{
-          width: '100%',
-          height: '100%',
-          backgroundImage: `url(${PLAYER_SHEET})`,
-          backgroundSize: `${sheetW}px ${sheetH}px`,
-          backgroundPosition: `${posX}px ${posY}px`,
-          backgroundRepeat: 'no-repeat',
-          imageRendering: 'auto',
-        }}
-      />
-
-      {/* 攻击动画效果 */}
       {isAttacking && (
         <div
           className="absolute inset-0 pointer-events-none"

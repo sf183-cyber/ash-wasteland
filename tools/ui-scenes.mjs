@@ -27,6 +27,10 @@ const findings = [];
 const fail = (m) => findings.push(['FAIL', m]);
 const warn = (m) => findings.push(['WARN', m]);
 
+function capture(page, options) {
+  if (process.env.SL_NO_SCREENSHOTS !== '1') return page.screenshot(options);
+}
+
 async function waitForServer(url, timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -74,17 +78,17 @@ try {
   });
   await page.waitForTimeout(400);
 
-  const pickerCards = await page.locator('button', { hasText: /费/ }).count();
+  const pickerCards = await page.locator('button.ash-pick-card').count();
   if (pickerCards === 0) fail('事件选牌面板没有渲染卡牌');
   const confirmBtn = page.locator('button', { hasText: /^确认/ });
   if (await confirmBtn.count() === 0) fail('事件选牌面板没有确认按钮');
   const confirmDisabled = await confirmBtn.first().isDisabled();
   if (!confirmDisabled) warn('未选满时确认按钮仍可点击（应禁用）');
-  await page.screenshot({ path: path.join(shotDir, '4-event-picker.png') });
+  await capture(page, { path: path.join(shotDir, '4-event-picker.png') });
 
   // 选 2 张 → 确认
   const deckLenBefore = await page.evaluate(() => window.__game.getState().player.deck.length);
-  const cardBtns = page.locator('button', { hasText: /费/ });
+  const cardBtns = page.locator('button.ash-pick-card');
   await cardBtns.nth(0).click();
   await cardBtns.nth(1).click();
   await page.waitForTimeout(150);
@@ -102,7 +106,7 @@ try {
   // ---------- 场景 2：事件结果面板 ----------
   const bodyText = await page.locator('body').innerText();
   if (!bodyText.includes('你完成了净化。')) fail('结果面板没有展示 outcome 描述');
-  await page.screenshot({ path: path.join(shotDir, '5-event-result.png') });
+  await capture(page, { path: path.join(shotDir, '5-event-result.png') });
   const cont = page.locator('button', { hasText: '继续' });
   if (await cont.count() === 0) fail('结果面板没有「继续」按钮');
   else {
@@ -178,7 +182,7 @@ try {
     const ok = page.locator('button', { hasText: /^确认/ }).first();
     if (await ok.count() === 0) fail('战斗内选牌遮罩没有确认按钮');
     else if (await ok.isDisabled()) fail('任意数量模式下确认按钮应可直接点击');
-    await page.screenshot({ path: path.join(shotDir, '6-combat-card-select.png') });
+    await capture(page, { path: path.join(shotDir, '6-combat-card-select.png') });
 
     // 点一张牌再确认 → 遮罩关闭
     // 注意：遮罩自己也是用 Card 渲染的，必须限定在遮罩内点，否则点到背后的手牌
@@ -241,7 +245,7 @@ try {
     if (!pileText.includes('未持有')) {
       fail('未持冰冻之眼时，抽牌堆查看器没有给出「牌序未知」的提示');
     }
-    await page.screenshot({ path: path.join(shotDir, '8-pile-viewer-locked.png') });
+    await capture(page, { path: path.join(shotDir, '8-pile-viewer-locked.png') });
 
     // 装备冰冻之眼 → 应按真实顺序显示（#1 为下一张）
     await page.evaluate(() => {
@@ -261,7 +265,7 @@ try {
     if (!pileText.includes('#1')) {
       fail('装备冰冻之眼后仍看不到抽牌堆的牌序（应显示 #1、#2…）');
     }
-    await page.screenshot({ path: path.join(shotDir, '9-pile-viewer-ordered.png') });
+    await capture(page, { path: path.join(shotDir, '9-pile-viewer-ordered.png') });
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
@@ -322,7 +326,7 @@ try {
       await pickupCards.nth(0).click();
       await pickupCards.nth(1).click();
       await page.waitForTimeout(200);
-      await page.screenshot({ path: path.join(shotDir, '10-relic-pickup.png') });
+      await capture(page, { path: path.join(shotDir, '10-relic-pickup.png') });
       const okBtn = page.locator('.fixed.inset-0.z-50 button').filter({ hasText: /^确认/ }).first();
       if (await okBtn.count() === 0) fail('遗物拾取面板没有确认按钮');
       else {
@@ -366,7 +370,7 @@ try {
     if (!/飞升 2/.test(label)) {
       fail(`飞升：点两次 ▶ 后等级显示异常（${label.slice(0, 90)}）`);
     }
-    await page.screenshot({ path: path.join(shotDir, '11-ascension-select.png') });
+    await capture(page, { path: path.join(shotDir, '11-ascension-select.png') });
 
     // 点卡片开局，store 应记录 ascension=2
     await card.click();
@@ -409,7 +413,7 @@ try {
         if (!statsText.includes(label)) fail(`资料页统计：没有「${label}」这一项`);
         else if (!statsText.includes(val)) fail(`资料页统计：「${label}」没有显示 ${val}（文案：${statsText.slice(0, 120)}）`);
       }
-      await page.screenshot({ path: path.join(shotDir, '12-compendium-stats.png') });
+      await capture(page, { path: path.join(shotDir, '12-compendium-stats.png') });
 
       // 切到卡牌图鉴
       await page.locator('.sts-compendium-tab-cards').click();
@@ -424,10 +428,29 @@ try {
         const shown = Number(totalMatch[1]);
         if (shown < 200) fail(`资料页图鉴：只列出 ${shown} 张卡，明显少于卡池规模`);
         console.log(`  [资料页] 卡牌图鉴列出 ${shown} 张`);
+        const displayed = new Set();
+        const next = page.getByRole('button', { name: '下一页' });
+        for (;;) {
+          const ids = await page.locator('.ash-catalog-grid [data-card-id]').evaluateAll(elements =>
+            elements.map(element => [element.getAttribute('data-card-id'), !!element.querySelector('[data-artwork]')]));
+          for (const [id, illustrated] of ids) {
+            if (!illustrated || displayed.has(id)) fail('图鉴插画或分页异常 ' + id);
+            displayed.add(id);
+          }
+          if (!await next.isEnabled()) break;
+          await next.click();
+        }
+        if (displayed.size !== shown) fail('图鉴全量遍历只看到 ' + displayed.size + '/' + shown + ' 张');
+        await page.locator('.ash-catalog-search input').fill('bash');
+        await page.locator('.ash-catalog-grid [data-card-id="bash"]').click();
+        await page.locator('.ash-catalog-upgrade .sts-filter-upgraded').click();
+        if (!await page.locator('.ash-catalog-detail [data-card-id="bash"][data-card-upgraded]').count()) fail('图鉴未显示升级版卡面');
+        await page.locator('.ash-catalog-search input').clear();
+
       }
 
       // 按类型筛选：选「能力」后总数必须变小，且页面仍渲染出卡牌
-      await page.locator('.sts-filter-type-power').click();
+      await page.locator('.ash-catalog-type').selectOption('power');
       await page.waitForTimeout(250);
       const powerText = await page.locator('body').innerText();
       const powerMatch = powerText.match(/共 (\d+) 张/);
@@ -437,9 +460,9 @@ try {
       }
 
       // 搜索框：搜一个必然存在的卡名
-      await page.locator('.sts-filter-type-all').click();
+      await page.locator('.ash-catalog-type').selectOption('all');
       await page.waitForTimeout(150);
-      const search = page.locator('input[placeholder="搜索卡名"]');
+      const search = page.locator('input[placeholder="卡名、编号或效果"]');
       if (await search.count() === 0) fail('资料页图鉴：没有搜索框');
       else {
         await search.fill('打击');
@@ -449,7 +472,7 @@ try {
         if (!m) fail('资料页图鉴：搜索后没有显示总数');
         else if (Number(m[1]) === Number(totalMatch[1])) fail('资料页图鉴：搜索「打击」后总数没有变化');
         else if (Number(m[1]) === 0) fail('资料页图鉴：搜索「打击」没有任何结果');
-        await page.screenshot({ path: path.join(shotDir, '13-compendium-cards.png') });
+        await capture(page, { path: path.join(shotDir, '13-compendium-cards.png') });
       }
 
       // 返回主菜单
@@ -470,6 +493,7 @@ try {
       await seedInput.fill('SPIRE2026');
       await page.waitForTimeout(150);
       await page.locator('.sts-char-card').first().click();
+      await page.getByRole('button', { name: '直接出发' }).click();
       await page.waitForTimeout(400);
 
       const first = await page.evaluate(() => {
@@ -487,7 +511,7 @@ try {
       // 地图页顶部应显示种子
       const mapText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
       if (!mapText.includes('SPIRE2026')) fail('种子：地图页顶部没有显示种子');
-      await page.screenshot({ path: path.join(shotDir, '14-seed-map.png') });
+      await capture(page, { path: path.join(shotDir, '14-seed-map.png') });
 
       // 回主页，用同一个种子再开一局：地图必须完全一致
       await page.evaluate(() => window.__game.getState().goToCharacterSelect());
@@ -495,6 +519,7 @@ try {
       await page.locator('.sts-seed-input').fill('SPIRE2026');
       await page.waitForTimeout(150);
       await page.locator('.sts-char-card').first().click();
+      await page.getByRole('button', { name: '直接出发' }).click();
       await page.waitForTimeout(400);
       const second = await page.evaluate(() => {
         const s = window.__game.getState();
@@ -506,6 +531,45 @@ try {
       if (second.map !== first.map) fail('种子：同一字符串的地图不一致（Seed RNG 不成立）');
       console.log(`  [种子] SPIRE2026 → ${first.seed}，地图一致（${first.map.split(',').length} 个节点）`);
     }
+  }
+
+  // ---------- 首领奖励和药水槽替换 ----------
+  {
+    const { relicId, potionName, expectedPotions } = await page.evaluate(async base => {
+      const { RELICS } = await import(`${base}src/data/relics.ts`);
+      const { POTIONS } = await import(`${base}src/data/potions.ts`);
+      const G = window.__game;
+      G.getState().startGame('ironclad', 0, 'REWARDUI');
+      const relics = RELICS.filter(relic => relic.rarity === 'boss' && !relic.onPickup).slice(0, 3);
+      const [block, energy, fire] = ['block_potion', 'energy_potion', 'fire_potion']
+        .map(id => POTIONS.find(potion => potion.id === id));
+      G.setState({
+        phase: 'reward',
+        rewardRelicChoices: relics,
+        rewardPotion: fire,
+        rewardGold: 20,
+        player: { ...G.getState().player, potions: [block, energy], potionSlots: 2 },
+      });
+      return { relicId: relics[1].id, potionName: energy.name, expectedPotions: [block.id, fire.id] };
+    }, BASE);
+
+    const offers = page.getByLabel('首领遗物', { exact: true }).locator('button.ash-loot-row');
+    const confirm = page.getByRole('button', { name: '领取选中的遗物' });
+    if (await offers.count() !== 3 || !await confirm.isDisabled()) fail('首领奖励未显示三个可选遗物或默认允许确认');
+    await offers.nth(1).click();
+    if (await offers.nth(1).getAttribute('aria-pressed') !== 'true') fail('选中的首领遗物缺少状态');
+    await confirm.click();
+    const actualRelic = await page.evaluate(() => window.__game.getState().player.relics.at(-1).id);
+    if (actualRelic !== relicId || await offers.count() !== 0) fail('未正确领取并清空首领遗物选项');
+
+    const openReplacements = page.locator('button.ash-loot-row[aria-expanded]');
+    await openReplacements.click();
+    const replacements = page.getByLabel('选择要替换的药水');
+    if (await replacements.locator('button').count() !== 2) fail('满槽药水未显示两个替换选项');
+    await replacements.getByRole('button', { name: `替换 ${potionName}` }).click();
+    const actualPotions = await page.evaluate(() => window.__game.getState().player.potions.map(potion => potion.id));
+    if (String(actualPotions) !== String(expectedPotions) || await openReplacements.count() !== 0) fail('药水没有替换到指定槽位');
+    console.log('  [战利品] 首领遗物三选一和满槽药水替换已验证');
   }
 
   // ---------- 场景 6：刷新后能从存档继续跑局 ----------
@@ -524,7 +588,7 @@ try {
     fail('刷新后没有出现「继续上次跑局」入口（存档没落盘或首页没渲染）');
   } else {
     const bannerText = (await banner.first().innerText()).replace(/\s+/g, ' ');
-    await page.screenshot({ path: path.join(shotDir, '7-resume-run.png') });
+    await capture(page, { path: path.join(shotDir, '7-resume-run.png') });
     await page.locator('.sts-resume-btn').first().click();
     await page.waitForTimeout(600);
     const resumed = await page.evaluate(() => {
@@ -558,5 +622,5 @@ try {
   for (const [l, m] of findings) console.log(`  [${l}] ${m}`);
   await browser.close();
   dev.kill();
-  process.exit(0);
+  process.exit(findings.some(([level]) => level === 'FAIL') ? 1 : 0);
 }

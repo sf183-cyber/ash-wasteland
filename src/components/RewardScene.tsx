@@ -1,151 +1,142 @@
+import { useState } from 'react';
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
-import type { CardInstance } from '../types';
-
-const RARITY_COLORS: Record<string, string> = {
-  basic: '#bdc3c7',
-  common: '#dcdcdc',
-  uncommon: '#3498db',
-  rare: '#f1c40f',
-  special: '#9b59b6',
-};
+import { Card } from './Card';
+import { CoinIcon, DiamondIcon, PotionIcon } from './Icons';
+import { hasRelic } from '../engine/relics';
+import { getBuildForCard } from '../data/builds';
 
 export function RewardScene() {
   const rewardCards = useGame(s => s.rewardCards);
   const rewardRelic = useGame(s => s.rewardRelic);
+  const rewardRelicChoices = useGame(s => s.rewardRelicChoices);
   const rewardGold = useGame(s => s.rewardGold);
   const rewardPotion = useGame(s => s.rewardPotion);
   const chooseRewardCard = useGame(s => s.chooseRewardCard);
   const takeRelic = useGame(s => s.takeRelic);
   const takeGold = useGame(s => s.takeGold);
   const takePotion = useGame(s => s.takePotion);
-  const pickedRewards = useGame(s => s.pickedRewards);
+  const skipPotion = useGame(s => s.skipRewardPotion);
+  const picked = useGame(s => s.pickedRewards);
   const player = useGame(s => s.player);
+  const act = useGame(s => s.act);
+  const region = useGame(s => s.map.region);
+  const floor = useGame(s => s.floor);
   const isMobile = useIsMobile();
-  // 鸣碗：跳过卡牌奖励可换 2 点最大生命
-  const hasSingingBowl = player.relics.some(r => r.enabled && r.id === 'singing_bowl');
+  const [selectedUid, setSelectedUid] = useState<string>();
+  const [selectedRelic, setSelectedRelic] = useState<string>();
+  const [replacementOpen, setReplacementOpen] = useState(false);
+  const selected = rewardCards.find(card => card.uid === selectedUid);
 
-  // 判断是否有可领取的非卡牌奖励
-  const hasClaimableRewards =
-    (rewardGold > 0 && !pickedRewards.goldTaken) ||
-    (rewardRelic && !pickedRewards.relicTaken) ||
-    (rewardPotion && !pickedRewards.potionTaken && player.potions.length < player.potionSlots);
+  const showCards = !picked.cardTaken && rewardCards.length > 0;
+  const showGold = !picked.goldTaken && rewardGold > 0;
+  const showRelic = !picked.relicTaken && rewardRelic !== null;
+  const showRelicChoices = !picked.relicTaken && !showRelic && rewardRelicChoices.length > 0;
+  const showPotion = !picked.potionTaken && rewardPotion !== null;
+  const potionFull = player.potions.length >= player.potionSlots && player.potions.every(Boolean);
+  const autoPotion = showPotion && !potionFull;
+  const hasAutoLoot = showGold || showRelic || autoPotion;
+  const showLoot = showGold || showRelic || showRelicChoices || showPotion;
 
-  const claimAll = () => {
-    if (rewardGold > 0 && !pickedRewards.goldTaken) takeGold();
-    if (rewardRelic && !pickedRewards.relicTaken) takeRelic();
-    if (rewardPotion && !pickedRewards.potionTaken && player.potions.length < player.potionSlots) takePotion();
+  const claimLoot = () => {
+    if (showGold) takeGold();
+    if (showRelic) takeRelic();
+    if (autoPotion) takePotion();
   };
 
   return (
-    <div
-      className="w-screen h-screen flex flex-col items-center justify-center overflow-auto"
-      style={{ background: 'radial-gradient(ellipse at center, #2a2a4e 0%, #1a1a2e 100%)' }}
-    >
-      <h2 className={`${isMobile ? 'text-xl mb-3' : 'text-3xl mb-6'} font-bold text-yellow-400`} style={{ textShadow: '0 2px 8px black' }}>
-        战利品
-      </h2>
+    <div className="ash-reward-scene" data-act={act} data-region={region}>
+      <div className="ash-reward-scroll">
+        <div className="ash-reward-sheet">
+          <header className="ash-reward-header">
+            <p>第 {act} 幕 · 第 {floor} 层</p>
+            <h2>战利品</h2>
+          </header>
 
-      <div className={`flex flex-wrap ${isMobile ? 'gap-3' : 'gap-6'} justify-center max-w-5xl px-4`}>
-        {/* 卡牌奖励 */}
-        {!pickedRewards.cardTaken && rewardCards.length > 0 && (
-          <div className="flex flex-col items-center">
-            <h3 className="text-white mb-2 text-sm">选择一张卡牌</h3>
-            <div className={`flex ${isMobile ? 'gap-2' : 'gap-3'}`}>
-              {rewardCards.map((card, i) => (
-                <RewardCard key={i} card={card} onPick={() => chooseRewardCard(card)} small={isMobile} />
-              ))}
-            </div>
-            <button
-              className={`mt-3 ${isMobile ? 'sts-mobile-btn px-4 py-2' : ''} text-xs text-gray-400 hover:text-white border border-gray-600/50 rounded`}
-              style={isMobile ? { minHeight: 44 } : undefined}
-              onClick={() => chooseRewardCard(null)}
-            >
-              {hasSingingBowl ? '跳过（+2 最大生命）' : '跳过'}
-            </button>
-          </div>
-        )}
+          <div className={'ash-reward-body' + (showCards && showLoot ? ' has-loot' : '')}>
+            {showCards && (
+              <section className="ash-reward-card-section" aria-labelledby="reward-card-heading">
+                <div className="ash-reward-section-head">
+                  <h3 id="reward-card-heading">选择一张卡牌</h3>
+                  <span>当前牌组 {player.deck.length} 张</span>
+                </div>
+                <div className="ash-reward-cards">
+                  {rewardCards.map(card => (
+                    <button
+                      key={card.uid}
+                      className="ash-reward-card"
+                      aria-pressed={card.uid === selectedUid}
+                      onClick={() => setSelectedUid(card.uid)}
+                    >
+                      <Card card={card} small={isMobile} selected={card.uid === selectedUid} />
+                      {getBuildForCard(player.character, card.id) && <span className="ash-reward-affinity">{getBuildForCard(player.character, card.id)}</span>}
+                    </button>
+                  ))}
+                </div>
+                <div className="ash-reward-actions">
+                  <button className="ash-ui-button" onClick={() => chooseRewardCard(null)}>
+                    {hasRelic(player.relics, 'singing_bowl') ? '跳过（+2 最大生命）' : '跳过'}
+                  </button>
+                  <button className="ash-ui-button ash-ui-primary" disabled={!selected} onClick={() => selected && chooseRewardCard(selected)}>
+                    加入牌组
+                  </button>
+                </div>
+              </section>
+            )}
 
-        {/* 金币奖励 */}
-        {rewardGold > 0 && !pickedRewards.goldTaken && (
-          <div className="flex flex-col items-center">
-            <h3 className="text-white mb-2 text-sm">金币</h3>
-            <button
-              className={`${isMobile ? 'sts-reward-btn w-24 h-24' : 'w-32 h-32'} rounded-lg border-4 border-yellow-500 bg-yellow-900/40 flex flex-col items-center justify-center text-white hover:bg-yellow-800/60 transition-all`}
-              onClick={takeGold}
-            >
-              <span className={isMobile ? 'text-3xl' : 'text-5xl'}>💰</span>
-              <span className={`${isMobile ? 'text-base' : 'text-xl'} font-bold mt-2`}>+{rewardGold}</span>
-            </button>
+            {showLoot && (
+              <section className="ash-reward-loot" aria-labelledby="reward-loot-heading">
+                <div className="ash-reward-section-head"><h3 id="reward-loot-heading">可领取奖励</h3></div>
+                {showGold && (
+                  <button className="ash-loot-row" onClick={takeGold}>
+                    <CoinIcon size={24} color="#efd08b" />
+                    <span><strong>金币</strong></span>
+                    <b>+{rewardGold}</b>
+                  </button>
+                )}
+                {showRelic && (
+                  <button className="ash-loot-row" onClick={() => takeRelic()}>
+                    <DiamondIcon size={24} color="#e9b071" />
+                    <span><strong>{rewardRelic.name}</strong><small>{rewardRelic.description}</small></span>
+                  </button>
+                )}
+                {showRelicChoices && (
+                  <div className="ash-loot-choice-group" aria-label="首领遗物">
+                    <h4>首领遗物 · 选择一件</h4>
+                    {rewardRelicChoices.map(relic => (
+                      <button key={relic.id} className="ash-loot-row" aria-pressed={selectedRelic === relic.id} onClick={() => setSelectedRelic(relic.id)}>
+                        <DiamondIcon size={22} color="#e9b071" />
+                        <span><strong>{relic.name}</strong><small>{relic.description}</small></span>
+                      </button>
+                    ))}
+                    <button className="ash-ui-button ash-ui-primary" disabled={!rewardRelicChoices.some(relic => relic.id === selectedRelic)}
+                      onClick={() => selectedRelic && takeRelic(selectedRelic)}>领取选中的遗物</button>
+                  </div>
+                )}
+                {showPotion && (
+                  <div className="ash-loot-choice-group">
+                    <button className="ash-loot-row" onClick={() => potionFull ? setReplacementOpen(open => !open) : takePotion()}
+                      aria-expanded={potionFull ? replacementOpen : undefined}>
+                      <PotionIcon size={24} color="#8fceb3" />
+                      <span><strong>{rewardPotion.name}</strong><small>{rewardPotion.description}</small></span>
+                      {potionFull && <b>替换</b>}
+                    </button>
+                    {potionFull && replacementOpen && (
+                      <div className="ash-loot-replacements" aria-label="选择要替换的药水">
+                        {player.potions.map((potion, index) => (
+                          <button className="ash-ui-button" key={index} onClick={() => takePotion(index)}>替换 {potion?.name ?? '空瓶'}</button>
+                        ))}
+                      </div>
+                    )}
+                    <button className="ash-ui-button" onClick={skipPotion}>跳过药水</button>
+                  </div>
+                )}
+                {hasAutoLoot && <button className="ash-ui-button" onClick={claimLoot}>全部领取</button>}
+              </section>
+            )}
           </div>
-        )}
-
-        {/* 遗物奖励 */}
-        {rewardRelic && !pickedRewards.relicTaken && (
-          <div className="flex flex-col items-center">
-            <h3 className="text-white mb-2 text-sm">遗物</h3>
-            <button
-              className={`${isMobile ? 'sts-reward-btn w-24 h-24' : 'w-32 h-32'} rounded-lg border-4 border-purple-500 bg-purple-900/40 flex flex-col items-center justify-center text-white p-2 hover:bg-purple-800/60 transition-all`}
-              onClick={takeRelic}
-            >
-              <span className={isMobile ? 'text-3xl' : 'text-5xl'}>🏺</span>
-              <div className={`${isMobile ? 'text-xs' : 'text-sm'} font-bold mt-2`}>{rewardRelic.name}</div>
-              <div className="text-[9px] text-gray-300 text-center mt-1">{rewardRelic.description}</div>
-            </button>
-          </div>
-        )}
-
-        {/* 药水奖励 */}
-        {rewardPotion && !pickedRewards.potionTaken && player.potions.length < player.potionSlots && (
-          <div className="flex flex-col items-center">
-            <h3 className="text-white mb-2 text-sm">药水</h3>
-            <button
-              className={`${isMobile ? 'sts-reward-btn w-24 h-24' : 'w-32 h-32'} rounded-lg border-4 border-green-500 bg-green-900/40 flex flex-col items-center justify-center text-white p-2 hover:bg-green-800/60 transition-all`}
-              onClick={takePotion}
-            >
-              <span className={isMobile ? 'text-3xl' : 'text-5xl'}>🧪</span>
-              <div className={`${isMobile ? 'text-xs' : 'text-sm'} font-bold mt-2`}>{rewardPotion.name}</div>
-              <div className="text-[9px] text-gray-300 text-center mt-1">{rewardPotion.description}</div>
-            </button>
-          </div>
-        )}
+        </div>
       </div>
-
-      {/* 全部领取按钮（仅有非卡牌奖励且未全部领取时显示） */}
-      {hasClaimableRewards && (
-        <button
-          className={`mt-6 ${isMobile ? 'sts-mobile-btn px-6 py-2' : 'px-8 py-2'} bg-yellow-700 hover:bg-yellow-600 text-white rounded-lg border-2 border-yellow-400 font-bold transition-all`}
-          style={isMobile ? { minHeight: 44 } : undefined}
-          onClick={claimAll}
-        >
-          全部领取
-        </button>
-      )}
     </div>
-  );
-}
-
-function RewardCard({ card, onPick, small }: { card: CardInstance; onPick: () => void; small?: boolean }) {
-  const color = RARITY_COLORS[card.rarity] || RARITY_COLORS.common;
-  // 升级卡显示升级后的描述与数值（第二幕起有概率直接刷出升级卡，A12 会减半）
-  const desc = card.upgraded ? (card.upgradedDescription ?? card.description) : card.description;
-  return (
-    <button
-      className={`${small ? 'sts-shop-card w-24 h-32' : 'w-32 h-44'} rounded-md border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 transition-all`}
-      style={{ borderColor: color }}
-      onClick={onPick}
-    >
-      <div className="flex justify-between items-center mb-1">
-        <span className="text-xs font-bold bg-blue-600 px-1.5 rounded">
-          {card.upgraded ? (card.costOverrideOnUpgrade ?? card.cost) : card.cost}
-        </span>
-        <span className="text-[9px] text-gray-400">{card.rarity}</span>
-      </div>
-      <div className={`text-xs font-bold mb-1 ${card.upgraded ? 'text-green-400' : ''}`}>
-        {card.name}{card.upgraded ? '+' : ''}
-      </div>
-      <div className="text-[9px] text-gray-300 flex-1 overflow-hidden">{desc}</div>
-      <div className="text-[8px] text-gray-500 mt-1">{card.type}</div>
-    </button>
   );
 }

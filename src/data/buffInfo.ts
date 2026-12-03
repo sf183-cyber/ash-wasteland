@@ -9,6 +9,7 @@ export interface BuffInfo {
 }
 
 const BUFF_INFO: Record<string, BuffInfo> = {
+  electrodynamics: { name: '电动力学', desc: '闪电球的被动和引发命中所有敌人。', isDebuff: false },
   // ===== 基础属性 =====
   strength: {
     name: '力量',
@@ -31,8 +32,8 @@ const BUFF_INFO: Record<string, BuffInfo> = {
     isDebuff: true,
   },
   focus: {
-    name: '专注',
-    desc: '每层使能量球的被动效果 +1（缺陷机器人专用）。',
+    name: '集中',
+    desc: '每点提高能量球的被动和引发数值，等离子球除外。',
     isDebuff: false,
   },
   focus_down: {
@@ -104,7 +105,7 @@ const BUFF_INFO: Record<string, BuffInfo> = {
   },
   marked: {
     name: '标记',
-    desc: '受到的攻击伤害额外 +1。',
+    desc: '部分卡牌会根据目标的标记层数造成伤害。',
     isDebuff: true,
   },
   painful_stabs: {
@@ -161,7 +162,7 @@ const BUFF_INFO: Record<string, BuffInfo> = {
   },
   flying: {
     name: '飞行',
-    desc: '受到的**攻击**伤害减半；一回合内被打够层数就落地（间接伤害不计数也不减半）。',
+    desc: '受到的攻击伤害减半；一回合内被打够层数就落地（间接伤害不计数也不减半）。',
     isDebuff: false,
   },
   metallicize: {
@@ -323,7 +324,7 @@ const BUFF_INFO: Record<string, BuffInfo> = {
   },
   curiosity: {
     name: '好奇',
-    desc: '你每打出一张牌，获得力量。',
+    desc: '你每打出一张能力牌，此敌人获得力量。',
     isDebuff: false,
   },
   cursed: {
@@ -383,7 +384,7 @@ const BUFF_INFO: Record<string, BuffInfo> = {
   },
   time_warp: {
     name: '时间扭曲',
-    desc: '你每打出一定数量的牌，触发效果。',
+    desc: '每累计打出 12 张牌，强制结束你的回合，并使此敌人获得力量。',
     isDebuff: true,
   },
   unawakened: {
@@ -451,13 +452,69 @@ const BUFF_INFO: Record<string, BuffInfo> = {
     desc: '技能牌费用变为0，打出的技能牌被消耗。',
     isDebuff: false,
   },
+  accuracy: { name: '精准', desc: '匕首伤害增加相应数值。', isDebuff: false },
+  akabeko: { name: '赤牛', desc: '本场战斗的第一张攻击牌获得额外伤害。', isDebuff: false },
+  amplify: { name: '增幅', desc: '接下来相应张数的能力牌结算两次。', isDebuff: false },
+  art_of_war: { name: '战争艺术', desc: '本回合未打出攻击牌时，下回合获得额外能量。', isDebuff: false },
+  battle_hymn: { name: '战斗赞歌', desc: '回合开始时获得一张惩戒。', isDebuff: false },
+  biased_cognition: { name: '偏差认知', desc: '专注将在后续回合下降。', isDebuff: false },
+  blasphemy_death: { name: '亵渎代价', desc: '下一次结束玩家回合时死亡。', isDebuff: true },
+  burst: { name: '爆发', desc: '接下来相应张数的技能牌结算两次。', isDebuff: false },
+  corpse_explosion: { name: '尸体爆发', desc: '这个敌人死亡时会伤害其他敌人。', isDebuff: true },
+  creative_ai: { name: '创造性 AI', desc: '回合开始时获得一张随机能力牌。', isDebuff: false },
+  deva_form: { name: '天人形态', desc: '回合开始时获得额外能量，随后增加后续回合获得的能量。', isDebuff: false },
+  devotion: { name: '虔诚', desc: '回合开始时获得等于该数值的诵经。', isDebuff: false },
+  double_tap: { name: '双发', desc: '接下来相应张数的攻击牌结算两次。', isDebuff: false },
+  duplication: { name: '复制', desc: '下一张牌结算两次。', isDebuff: false },
+  echo_form: { name: '回响形态', desc: '每回合第一张牌会重复结算。', isDebuff: false },
+  enlightenment: { name: '开悟', desc: '本场战斗中高于 1 费的牌降为 1 费。', isDebuff: false },
+  enrage: { name: '激怒', desc: '你打出技能牌时，此敌人获得等量力量。', isDebuff: false },
+  envenom: { name: '毒涂层', desc: '攻击造成未被格挡的伤害时，施加中毒。', isDebuff: false },
+  establishment: { name: '确立基础', desc: '保留卡牌会降低该牌在本场战斗中的费用。', isDebuff: false },
+  extra_turn: { name: '额外回合', desc: '本次结束回合时跳过敌人行动。', isDebuff: false },
+  foresight: { name: '先见', desc: '回合开始时触发预知。', isDebuff: false },
+  heatsinks: { name: '散热片', desc: '每打出一张能力牌，抽取等于该数值的牌。', isDebuff: false },
+  hello_world: { name: '你好，世界', desc: '回合开始时获得一张随机普通牌。', isDebuff: false },
+  hovering_kite_used: { name: '悬浮风筝已触发', desc: '本回合首次弃牌带来的额外能量已经获得。', isDebuff: false },
+  infinite_blades: { name: '无限刀刃', desc: '回合开始时获得一张匕首。', isDebuff: false },
+  like_water: { name: '如水', desc: '以平静姿态结束回合时获得格挡。', isDebuff: false },
+  loop: { name: '循环', desc: '回合开始时额外触发能量球的被动效果。', isDebuff: false },
+  machine_learning: { name: '机器学习', desc: '每回合额外抽取等于该数值的牌。', isDebuff: false },
+  magnetism: { name: '磁性', desc: '回合开始时获得一张随机无色牌。', isDebuff: false },
+  master_reality: { name: '掌握现实', desc: '战斗中生成的卡牌会升级。', isDebuff: false },
+  mayhem: { name: '混乱', desc: '回合开始时自动打出抽牌堆顶的牌。', isDebuff: false },
+  mental_fortress: { name: '精神堡垒', desc: '切换姿态时获得等量格挡。', isDebuff: false },
+  necronomicon_used: { name: '死灵之书已触发', desc: '本回合的攻击复制已经用过。', isDebuff: false },
+  nirvana: { name: '涅槃', desc: '预知时获得格挡。', isDebuff: false },
+  noxious_fumes: { name: '毒雾', desc: '回合开始时对所有敌人施加等量中毒。', isDebuff: false },
+  omega: { name: '欧米伽', desc: '回合结束时对所有敌人造成等量伤害。', isDebuff: false },
+  outmaneuver: { name: '抢占先机', desc: '下回合获得额外能量。', isDebuff: false },
+  panache: { name: '华丽', desc: '单回合打出足够张牌后对所有敌人造成伤害。', isDebuff: false },
+  pen_nib_charged: { name: '笔尖蓄力', desc: '这次攻击造成双倍伤害。', isDebuff: false },
+  phantasmal_killer: { name: '幻影杀手', desc: '下一张攻击牌造成双倍伤害。', isDebuff: false },
+  poison_bonus: { name: '中毒加成', desc: '施加中毒时增加层数。', isDebuff: false },
+  red_skull_active: { name: '红骷髅已激活', desc: '低生命时获得的力量加成已生效。', isDebuff: false },
+  ritual: { name: '仪式', desc: '持续获得等于该数值的力量。', isDebuff: false },
+  sadistic_nature: { name: '虐待天性', desc: '施加负面状态时，额外对目标造成伤害。', isDebuff: false },
+  self_repair: { name: '自我修复', desc: '战斗胜利后恢复生命。', isDebuff: false },
+  static_discharge: { name: '静电释放', desc: '受到未被格挡的攻击伤害时，引导闪电。', isDebuff: false },
+  storm: { name: '风暴', desc: '打出能力牌时引导闪电。', isDebuff: false },
+  strike_dummy_dmg: { name: '打击木桩', desc: '攻击伤害获得额外加成。', isDebuff: false },
+  study: { name: '研习', desc: '回合开始时获得洞见。', isDebuff: false },
+  the_bomb: { name: '炸弹倒计时', desc: '倒计时结束时对所有敌人造成伤害。', isDebuff: false },
+  the_bomb_damage: { name: '炸弹威力', desc: '倒计时结束后造成的伤害值。', isDebuff: false },
+  the_boot_min_dmg: { name: '长靴保底', desc: '未被格挡的小额攻击伤害会提升至此数值。', isDebuff: false },
+  thousand_cuts: { name: '千刀万剐', desc: '每打出一张牌，对所有敌人造成等量伤害。', isDebuff: false },
+  tools: { name: '工具', desc: '回合开始时额外抽一张牌，再弃一张牌。', isDebuff: false },
+  wraith_form: { name: '幽影形态', desc: '后续回合失去敏捷。', isDebuff: true },
+  wreath_of_flame: { name: '火环', desc: '下一张攻击牌额外造成等量伤害。', isDebuff: false },
 };
 
 // 获取 buff 信息（未收录的返回通用描述）
 export function getBuffInfo(id: BuffId): BuffInfo {
   return BUFF_INFO[id] ?? {
-    name: id,
-    desc: '未知效果。',
+    name: '战斗状态',
+    desc: '效果：' + id,
     isDebuff: false,
   };
 }

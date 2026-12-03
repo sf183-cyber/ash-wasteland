@@ -11,13 +11,13 @@ import {
   pickNextMove, setIntentFromNextMove, executeEnemyTurn, sweepDeadEnemies,
   tickLifeLinkRevives, GREMLIN_KINDS, NEMESIS_INTANGIBLE_START, resetPerTurnEnemyCounters,
 } from './enemies';
-import { drawCards, nextCardUid, playCard, flushRelicDraws } from './cards';
+import { drawCards, nextCardUid, playCard, flushRelicDraws, discardHandCards, exhaustCards, getCardKeywords } from './cards';
 import {
   applyBuff, hasBuff, getBuff, setBuff, removeBuff, decrementBuff,
   decayPlayerBuffs, decayEnemyBuffs,
   tickPlayerBuffsTurnStart, tickPlayerBuffsTurnEnd, tickEnemyBuffsTurnStart,
 } from './buffs';
-import { triggerOrbPassives } from './orbs';
+import { grantPlasmaEnergy, triggerOrbPassives } from './orbs';
 import { addMantra } from './stances';
 import { dealDamageToEnemy } from './damage';
 import {
@@ -25,7 +25,7 @@ import {
   dispatchTurnStartRelics, dispatchTurnEndRelics, applyAfterInitialDrawRelics,
   applyOnCombatInitRelics, getCombatEndHeal, computeRelicFlags,
 } from '../relics';
-import { getCharacter } from '../../data/characters';
+import { getCharacter, getRunResources } from '../../data/characters';
 import { getCard, getColorlessRewardPool, getCardsForCharacter } from '../../data/cards';
 
 // 初始化战斗
@@ -36,8 +36,7 @@ export function initCombat(
   ascension: number = 0
 ): CombatState {
   const charDef = getCharacter(player.character);
-  const maxEnergy = charDef.energyPerTurn;
-  const drawCount = charDef.drawPerTurn;
+  const { energy: maxEnergy, draw: drawCount } = getRunResources(charDef, player.runMode ?? 'relaxed');
 
   // 复制牌组并洗牌
   const deck = player.deck.map(c => ({ ...c }));
@@ -70,6 +69,7 @@ export function initCombat(
     pendingAction: null,
     cardSelect: null,
     cardsPlayedThisTurn: 0,
+    discardedThisTurn: 0,
     cardsPlayedThisCombat: 0,
     attacksPlayedThisTurn: 0,
     skillsPlayedThisTurn: 0,
@@ -82,6 +82,7 @@ export function initCombat(
     characterId: player.character,
     ascension: Math.max(0, Math.floor(ascension) || 0),
     drawPerTurnBonus: 0,
+    baseDrawPerTurn: drawCount,
     firstTurnDrawBonus: 0,
     pendingRelicDraw: 0,
     maxCardsPerTurn: Number.POSITIVE_INFINITY,
@@ -105,11 +106,11 @@ export function initCombat(
   state = applyOnCombatInitRelics(state);
 
   // 角色专属战斗开始效果
-  state = applyCharacterCombatStart(state, player.character);
+  state = grantPlasmaEnergy(applyCharacterCombatStart(state, player.character));
 
   // Innate 卡牌优先抽到手牌
-  const innateCards = state.drawPile.filter(c => c.keywords?.innate);
-  const nonInnate = state.drawPile.filter(c => !c.keywords?.innate);
+  const innateCards = state.drawPile.filter(card => getCardKeywords(card).innate);
+  const nonInnate = state.drawPile.filter(card => !getCardKeywords(card).innate);
   state.drawPile = nonInnate;
   state.hand = innateCards;
 
@@ -154,12 +155,13 @@ function applyCharacterCombatStart(state: CombatState, _char: CharacterId): Comb
 // ============================================================
 
 // 步骤A：玩家回合结束处理（buff触发、弃牌、清格挡、敌人回合开始buff）
-export function prepareEnemyTurn(state: CombatState): CombatState {
+export function prepareEnemyTurn(state: CombatState, rng?: RNG): CombatState {
   if (!state.isPlayerTurn) return state;
   let newState = { ...state, combatLog: [...state.combatLog] };
   const log: { text: string; type: 'info' | 'damage' | 'block' | 'buff' | 'debuff' | 'system' | 'crit' }[] = [];
 
   newState.isPlayerTurn = false;
+  newState.endTurnRequested = false;
   log.push({ text: '--- 敌人回合 ---', type: 'system' });
 
   // 1. 玩家回合结束 buff 触发
@@ -178,34 +180,31 @@ export function prepareEnemyTurn(state: CombatState): CombatState {
   // 1.7 回合结束遗物（秘银、角状道钉、快乐花、孙子兵法、石头日历、插入器）
   newState = dispatchTurnEndRelics(newState);
 
-  // 2. 处理 retain 手牌
-  const flags = computeRelicFlags(newState.relics);
-  // 符文金字塔：回合结束时不再弃牌
-  if (flags.retainHandCount === -1) {
-    newState.retainedHand = [...newState.hand];
-    newState.hand = [];
-  } else {
-    const retained = newState.hand.filter(c => c.keywords?.retain);
-    const discarded = newState.hand.filter(c => !c.keywords?.retain);
-    const equilibrium = getBuff(newState.playerBuffs, 'equilibrium');
-    if (equilibrium > 0 && discarded.length > 0) {
-      const toRetain = discarded.slice(0, equilibrium);
-      retained.push(...toRetain);
-      newState.hand = discarded.slice(equilibrium);
-    } else {
-      newState.hand = [];
-    }
-    newState.discardPile = [...newState.discardPile, ...discarded];
-    newState.retainedHand = retained;
+  // Exhaust expiring cards first, then give each remaining card exactly one destination.
+  const ethereal = newState.hand.filter(card => getCardKeywords(card).ethereal);
+  if (ethereal.length) {
+    const expired = new Set(ethereal.map(card => card.uid));
+    newState = exhaustCards({ ...newState, hand: newState.hand.filter(card => !expired.has(card.uid)) }, ethereal, log, rng);
   }
-
-  // 3. Ethereal 卡牌消耗
-  const etherealCards = newState.retainedHand.filter(c => c.keywords?.ethereal);
-  newState.exhaustPile = [...newState.exhaustPile, ...etherealCards];
-  newState.retainedHand = newState.retainedHand.filter(c => !c.keywords?.ethereal);
+  const flags = computeRelicFlags(newState.relics);
+  const retainAll = flags.retainHandCount === -1;
+  let allowance = getBuff(newState.playerBuffs, 'equilibrium');
+  const retainDiscount = getBuff(newState.playerBuffs, 'establishment');
+  const retained: CardInstance[] = [];
+  const discarded: CardInstance[] = [];
+  for (const card of newState.hand) {
+    const hasRetain = !!getCardKeywords(card).retain;
+    if (retainAll || hasRetain || allowance > 0) {
+      if (!retainAll && !hasRetain) allowance--;
+      retained.push(retainDiscount > 0 ? discountRetainedCard(card, retainDiscount) : card);
+    } else {
+      discarded.push(card);
+    }
+  }
+  newState = { ...newState, hand: [], retainedHand: retained, discardPile: [...newState.discardPile, ...discarded] };
 
   // 4. 能量球被动触发
-  newState = triggerOrbPassives(newState);
+  newState = triggerOrbPassives(newState, rng);
 
   // 5. 不清空挡格！挡格应在下一回合玩家开始时清除（startNewTurn），而非敌人回合开始
   // 否则挡格无法抵挡敌人攻击
@@ -225,6 +224,11 @@ export function prepareEnemyTurn(state: CombatState): CombatState {
   return newState;
 }
 
+function discountRetainedCard(card: CardInstance, amount: number): CardInstance {
+  const cost = card.costOverride ?? (card.upgraded ? card.costOverrideOnUpgrade ?? card.cost : card.cost);
+  return cost >= 0 ? { ...card, costOverride: Math.max(0, cost - amount) } : card;
+}
+
 // 步骤B：执行单个敌人的行动（返回新状态）
 export function executeOneEnemyAction(state: CombatState, enemyUid: string, rng: RNG): CombatState {
   const enemy = state.enemies.find(e => e.uid === enemyUid);
@@ -232,7 +236,7 @@ export function executeOneEnemyAction(state: CombatState, enemyUid: string, rng:
   // 荆棘/烈焰屏障等反伤可能杀死敌人，立刻清扫以便调用方第一时间拿到战斗结果
   const next = sweepDeadEnemies(executeEnemyTurn(state, enemy, rng));
   // 兑现敌人回合中触发的遗物补抽（百年谜题）
-  return flushRelicDraws(next);
+  return flushRelicDraws(next, undefined, rng);
 }
 
 // 步骤C：敌人回合结束处理（衰减debuff、选招式、设意图、清理死亡、进入新回合）
@@ -287,7 +291,7 @@ export function finishEnemyTurn(state: CombatState, rng: RNG): CombatState {
 
 export function endTurn(state: CombatState, rng: RNG): CombatState {
   // 保留同步版本（用于兼容）
-  let newState = prepareEnemyTurn(state);
+  let newState = prepareEnemyTurn(state, rng);
   for (const enemy of newState.enemies) {
     if (enemy.isDead) continue;
     newState = executeEnemyTurn(newState, enemy, rng);
@@ -305,7 +309,7 @@ function startNewTurn(state: CombatState, rng?: RNG): CombatState {
   log.push({ text: `--- 第 ${newState.turn} 回合 ---`, type: 'system' });
 
   // 重置能量
-  newState.energy = newState.maxEnergy;
+  newState = grantPlasmaEnergy({ ...newState, energy: newState.maxEnergy });
 
   // 孙子兵法：上回合未打出攻击牌 → 本回合 +1 能量（一次性）
   if (hasBuff(newState.playerBuffs, 'art_of_war')) {
@@ -334,7 +338,7 @@ function startNewTurn(state: CombatState, rng?: RNG): CombatState {
 
   // 抽牌（保留手牌 + 新抽）
   const charDef = getCharacter(newState.characterId);
-  let drawCount = charDef.drawPerTurn + newState.drawPerTurnBonus;
+  let drawCount = (newState.baseDrawPerTurn ?? charDef.drawPerTurn) + newState.drawPerTurnBonus;
   // 机器学习：每回合额外抽牌
   drawCount += getBuff(newState.playerBuffs, 'machine_learning');
   newState.hand = [...newState.retainedHand];
@@ -346,6 +350,7 @@ function startNewTurn(state: CombatState, rng?: RNG): CombatState {
 
   // 重置统计
   newState.cardsPlayedThisTurn = 0;
+  newState.discardedThisTurn = 0;
   newState.attacksPlayedThisTurn = 0;
   newState.skillsPlayedThisTurn = 0;
 
@@ -501,11 +506,7 @@ function tickTurnStartPowers(state: CombatState, rng: RNG | undefined, log: Turn
     newState = drawCards(newState, 1, log, rng);
     if (newState.hand.length > 0) {
       const pick = rng ? rng.pick(newState.hand) : newState.hand[0];
-      newState = {
-        ...newState,
-        hand: newState.hand.filter(c => c.uid !== pick.uid),
-        discardPile: [...newState.discardPile, pick],
-      };
+      newState = discardHandCards(newState, [pick], log);
       log.push({ text: `行业工具：弃掉「${pick.name}」`, type: 'system' });
     }
   }

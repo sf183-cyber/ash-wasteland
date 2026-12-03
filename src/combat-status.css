@@ -1,0 +1,167 @@
+﻿.ash-status-badge, .ash-status-popover {
+  --status-ink: #f4d69b;
+  --status-edge: #9b754a;
+  --status-surface: #32241a;
+  --status-face: #211814;
+  --status-accent: #e6ad75;
+}
+.ash-status-badge[data-tone=hazard], .ash-status-popover[data-tone=hazard] {
+  --status-ink: #ffc0ae; --status-edge: #a76054; --status-surface: #452822; --status-face: #271a18; --status-accent: #ee907c;
+}
+.ash-status-badge[data-tone=guard], .ash-status-popover[data-tone=guard] {
+  --status-ink: #c8ebed; --status-edge: #6e9da3; --status-surface: #263d3c; --status-face: #182529; --status-accent: #a4d8dd;
+}
+.ash-status-badge[data-tone=arcane], .ash-status-popover[data-tone=arcane] {
+  --status-ink: #ebd0fb; --status-edge: #9c79b2; --status-surface: #3c2a47; --status-face: #261e30; --status-accent: #cea4e5;
+}
+.ash-status-badge[data-tone=omen], .ash-status-popover[data-tone=omen] {
+  --status-ink: #ffe2bf; --status-edge: #a88a68; --status-surface: #4b392b; --status-face: #2a211a; --status-accent: #eac39a;
+}
+.ash-status-badge[data-tone=neutral], .ash-status-popover[data-tone=neutral] {
+  --status-ink: #e7ded4; --status-edge: #969087; --status-surface: #3a3532; --status-face: #262421; --status-accent: #cfbfac;
+}
+.ash-status-rail {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  width: max-content;
+  max-width: min(100%, 180px);
+  gap: 4px 5px;
+  margin-top: 5px;
+}
+.ash-status-glyph {
+  display: block;
+  width: var(--status-glyph-size, 19px);
+  height: var(--status-glyph-size, 19px);
+  flex: none;
+}
+.ash-status-badge,
+.ash-status-badge.sts-buff-icon {
+  --status-glyph-size: 17px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 28px;
+  min-height: 29px;
+  width: auto;
+  height: auto;
+  position: relative;
+  border: 1px solid var(--status-edge);
+  border-radius: 5px;
+  isolation: isolate;
+  padding: 3px 4px;
+  background: linear-gradient(165deg, var(--status-surface), var(--status-face) 78%);
+  color: var(--status-ink);
+  box-shadow: inset 0 0 0 1px #15100e68, 0 2px 4px #120b095e;
+  cursor: help;
+  vertical-align: middle;
+  touch-action: manipulation;
+}
+.ash-status-badge:hover, .ash-status-badge:focus-visible, .ash-status-badge[data-open] {
+  border-color: var(--status-ink);
+  outline: none;
+  box-shadow: inset 0 0 0 1px #120d0b, 0 0 0 2px color-mix(in srgb, var(--status-accent) 32%, transparent);
+}
+.ash-status-badge[data-kind=effect] { padding-inline: 3px; }
+.ash-status-badge[data-kind=effect][data-tone=hazard] { border-radius: 3px 7px 3px 7px; }
+.ash-status-badge[data-kind=effect][data-tone=omen] { border-style: dashed; }
+.ash-status-badge[data-kind=effect][data-tone=guard] { border-radius: 4px 4px 7px 7px; }
+.ash-status-badge-mark { display: inline-grid; place-items: center; }
+.ash-status-badge-value, .ash-status-badge-secondary {
+  display: inline-grid;
+  place-items: center;
+  line-height: 1;
+}
+.ash-status-badge-value,
+.ash-status-badge .ash-status-badge-value.sts-buff-stack {
+  position: static;
+  min-width: 10px;
+  padding: 0;
+  margin: 0;
+  color: #fff2e1;
+  background: transparent;
+  border: 0;
+  font-size: .73rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ash-status-badge-label { font-size: .69rem; font-weight: 720; white-space: nowrap; }
+.ash-status-badge-secondary { --status-glyph-size: 12px; color: var(--status-accent); }
+.ash-status-badge[data-kind=block] { --status-glyph-size: 18px; }
+.ash-status-badge[data-kind=orb], .ash-orb-empty { border-radius: 12px; }
+.ash-orb-rail {
+  display: grid;
+  justify-items: start;
+  align-content: center;
+  gap: 3px;
+  max-width: 96px;
+}
+.ash-orb-rail[data-crowded] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ash-orb-empty { width: 28px; height: 26px; border: 1px dashed #a78d7876; background: #251d16a8; }
+.ash-enemy-intent { margin-bottom: 5px; z-index: 4; }
+.ash-enemy-intent .ash-status-badge { min-height: 32px; --status-glyph-size: 18px; }
+.ash-art-block { position: absolute; bottom: 17%; z-index: 4; }
+.ash-art-block[data-side=player] { left: -12px; }
+.ash-art-block[data-side=enemy] { right: -12px; }
+.ash-enemy-select {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 5px;
+  cursor: crosshair;
+}
+.ash-enemy-select:focus-visible { outline: 2px solid #f7c196; outline-offset: 2px; }
+
+.ash-status-popover {
+  position: fixed;
+  z-index: 100;
+  width: min(246px, calc(100vw - 16px));
+  padding: 9px 10px;
+  border: 1px solid var(--status-edge);
+  border-radius: 7px;
+  background: #211914;
+  color: #f7e4cd;
+  box-shadow: 0 7px 18px #100905ac;
+  pointer-events: none;
+}
+.ash-status-popover-head { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 7px; }
+.ash-status-popover-glyph {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--status-edge);
+  border-radius: 4px;
+  background: var(--status-surface);
+  color: var(--status-ink);
+}
+.ash-status-popover-category { font-size: .65rem; font-weight: 700; color: var(--status-accent); }
+.ash-status-popover-head strong { color: var(--status-ink); font-size: .92rem; line-height: 1.22; }
+.ash-status-popover-value { color: #fff2dc; font-size: .85rem; font-weight: 780; font-variant-numeric: tabular-nums; }
+.ash-status-popover-desc { margin-top: 6px; color: #eeceb2; font-size: .78rem; line-height: 1.5; }
+.ash-status-popover-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; padding-top: 5px; font-size: .73rem; color: #e3bfa2; }
+.ash-status-popover-detail strong { margin-inline-start: 3px; color: var(--status-ink); }
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .ash-combat-stage { inset-block-end: max(43%, 154px); }
+  .ash-combat-inspect { top: 4px; min-height: 28px; padding-block: 2px; font-size: .69rem; pointer-events: none; }
+  .ash-combat-inspect > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.15; }
+  .ash-combat-inspect .ash-ui-button { pointer-events: auto; min-height: 22px; }
+  .ash-combat-potions { position: absolute; inset: auto auto 47px 0; flex-direction: column; gap: 3px; margin: 0; }
+  .ash-combat-potions button { min-width: 39px; min-height: 30px; padding: 2px 5px; }
+  .ash-status-rail { max-width: min(100%, 116px); margin-top: 3px; gap: 2px 3px; }
+  .ash-status-badge, .ash-status-badge.sts-buff-icon { --status-glyph-size: 13px; min-width: 23px; min-height: 23px; padding: 2px 3px; gap: 2px; }
+  .ash-status-badge .ash-status-badge-value, .ash-status-badge .ash-status-badge-value.sts-buff-stack { font-size: .63rem; min-width: 8px; }
+  .ash-status-badge-label { font-size: .63rem; }
+  .ash-status-badge-secondary { --status-glyph-size: 9px; }
+  .ash-enemy-intent { margin-bottom: 3px; }
+  .ash-enemy-intent .ash-status-badge { min-height: 24px; --status-glyph-size: 14px; }
+  .ash-art-block[data-side=player] { left: -7px; }
+  .ash-art-block[data-side=enemy] { right: -7px; }
+  .ash-orb-empty { width: 23px; height: 21px; }
+  .ash-status-popover { width: min(224px, calc(100vw - 16px)); }
+}

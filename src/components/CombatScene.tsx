@@ -1,28 +1,31 @@
 // 战斗场景 - 杀戮尖塔原版布局
 // 布局：顶部 HUD / 中央战场（左角色右敌人）/ 左下能量球 / 右下结束按钮 / 底部弧形手牌
-import { useState, useRef, useEffect } from 'react';
-import { ANIM } from '../constants/anim';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { ANIM, SHAKE_HEAVY_DAMAGE, type BattleCue, type HeroMotion } from '../constants/anim';
 import { useGame } from '../store';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { Card } from './Card';
-import { CardPreview } from './CardPreview';
 import { CharacterSprite } from './CharacterSprite';
 import { EnemySprite } from './EnemySprite';
+import { BattleTravel, type AttackImpact, type BattleTrajectory } from './BattleEffects';
 import { HudBar } from './HudBar';
 import { TurnCounter } from './TurnCounter';
-import { PotionIcon } from './Icons';
+import { PotionIcon, ScrollIcon } from './Icons';
 import { CardSelectOverlay } from './CardSelectOverlay';
 import { PileViewer } from './PileViewer';
 import { PotionChoiceOverlay } from './PotionChoiceOverlay';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
-import { canPlayCard } from '../engine/combat';
+import { canPlayCard, getBuff, getCardCost, getEnemyAttackIntent, getOrbAmounts, isCombatOver, previewTargetedAttack } from '../engine/combat';
 import { hasRelic } from '../engine/relics';
 import { SFX } from '../utils/sfx';
-import type { EnemyInstance } from '../types';
+import { battlePath, cardBattleStyle, enemyBattleStyle, prefersReducedBattleMotion } from '../utils/combatMotion';
+import type { CardInstance, CombatState, EnemyInstance } from '../types';
 
 export function CombatScene() {
   const combat = useGame(s => s.combat);
   const player = useGame(s => s.player);
+  const act = useGame(s => s.act);
+  const region = useGame(s => s.map.region);
   const playCardFromHand = useGame(s => s.playCardFromHand);
   const endPlayerTurn = useGame(s => s.endPlayerTurn);
   // 注意：局部变量不能叫 usePotion —— react-hooks 规则会把任意 use* 开头
@@ -36,13 +39,36 @@ export function CombatScene() {
 
   const [selectedCard, setSelectedCard] = useState<string | null>(null);
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
-  const [targetingMode, setTargetingMode] = useState<'none' | 'enemy' | 'self'>('none');
-  const [attackingEnemyId, setAttackingEnemyId] = useState<string | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const motionSerial = useRef(0);
+  const [heroCue, setHeroCue] = useState<BattleCue>();
+  const [heroImpact, setHeroImpact] = useState<AttackImpact>();
+  const [enemyAction, setEnemyAction] = useState<{ uid: string; motion: BattleCue; flight?: BattleTrajectory }>();
+  // The committed cards and energy update immediately. The stage shows the previous stats until contact.
+  const [presentation, setPresentation] = useState<{ before?: CombatState; flights?: BattleTrajectory[] }>();
+  const motionLocked = useRef(false);
+  const transientTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const scheduleFx = (callback: () => void, delay: number) => {
+    const timer = setTimeout(() => {
+      transientTimers.current.delete(timer);
+      callback();
+    }, delay);
+    transientTimers.current.add(timer);
+  };
+  useLayoutEffect(() => () => {
+    for (const timer of transientTimers.current) clearTimeout(timer);
+    transientTimers.current.clear();
+  }, []);
+  const visibleCombat = presentation?.before ?? combat;
+  useEffect(() => {
+    if (!heroCue) return;
+    const timer = setTimeout(() => setHeroCue(undefined), ANIM.actionCueMs);
+    return () => clearTimeout(timer);
+  }, [heroCue]);
   // 药水目标选择：记录需要选目标的药水索引
   const [potionTargetingIndex, setPotionTargetingIndex] = useState<number | null>(null);
   // 卡牌使用特效：timestamp 触发动画
-  const [slashEffects, setSlashEffects] = useState<Record<string, number>>({});
-  const [shieldEffect, setShieldEffect] = useState<number>(0);
+  const [slashEffects, setSlashEffects] = useState<Record<string, AttackImpact>>({});
   // 伤害/状态飘字：按敌人 uid 分组
   const [enemyPopups, setEnemyPopups] = useState<Record<string, { id: number; text: string; color: string; crit: boolean }[]>>({});
   // 玩家身上的飘字（治疗/力量/集中等）
@@ -64,27 +90,38 @@ export function CombatScene() {
   // 改为在渲染层留「残影」：对比前后两帧的敌人 uid 集合，找出本帧消失的那些，
   // 把它们连同最后一帧的数据存进 dyingGhosts，淡出播完再自行清除。
   // ------------------------------------------------------------------
-  const [dyingGhosts, setDyingGhosts] = useState<{ enemy: EnemyInstance; token: number }[]>([]);
+  const [dyingGhosts, setDyingGhosts] = useState<{ enemy: EnemyInstance; token: number; slot: number }[]>([]);
   const prevEnemiesRef = useRef<EnemyInstance[]>([]);
-  const liveEnemies = combat?.enemies;
+  const ghostTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => () => {
+    for (const timer of ghostTimers.current) clearTimeout(timer);
+    ghostTimers.current.clear();
+  }, []);
+  const liveEnemies = visibleCombat?.enemies;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!liveEnemies) { prevEnemiesRef.current = []; return; }
     const prev = prevEnemiesRef.current;
     const aliveNow = new Set(liveEnemies.map(e => e.uid));
 
     // 上一帧还在、这一帧没了 → 留残影
-    const vanished = prev.filter(e => !aliveNow.has(e.uid));
+    const vanished = prev.map((enemy, slot) => ({ enemy, slot })).filter(({ enemy }) => !aliveNow.has(enemy.uid));
     prevEnemiesRef.current = liveEnemies;
     if (vanished.length === 0) return;
 
-    const token = Date.now();
-    setDyingGhosts(g => [...g, ...vanished.map(enemy => ({ enemy, token }))]);
-    const t = setTimeout(() => {
-      setDyingGhosts(g => g.filter(x => x.token !== token));
+    const token = ++motionSerial.current;
+    const older = new Set(dyingGhosts.map(ghost => ghost.slot));
+    setDyingGhosts(g => [...g, ...vanished.map(({ enemy, slot }) => {
+      let visualSlot = slot;
+      for (let index = 0; index <= visualSlot; index++) if (older.has(index)) visualSlot++;
+      return { enemy, token, slot: visualSlot };
+    })]);
+    const timer = setTimeout(() => {
+      ghostTimers.current.delete(timer);
+      setDyingGhosts(ghosts => ghosts.filter(ghost => ghost.token !== token));
     }, ANIM.enemyDeathFadeMs);
-    return () => clearTimeout(t);
-  }, [liveEnemies]);
+    ghostTimers.current.add(timer);
+  }, [liveEnemies, dyingGhosts]);
 
   // 战斗彻底结束（切界面）时清空残影，避免带进下一场战斗
   useEffect(() => {
@@ -98,7 +135,7 @@ export function CombatScene() {
       ...prev,
       [enemyUid]: [...(prev[enemyUid] ?? []), { id, text, color, crit }],
     }));
-    setTimeout(() => {
+    scheduleFx(() => {
       setEnemyPopups(prev => ({
         ...prev,
         [enemyUid]: (prev[enemyUid] ?? []).filter(p => p.id !== id),
@@ -110,7 +147,7 @@ export function CombatScene() {
   const pushPlayerPopup = (text: string, color: string) => {
     const id = Date.now() + Math.random();
     setPlayerPopups(prev => [...prev, { id, text, color }]);
-    setTimeout(() => {
+    scheduleFx(() => {
       setPlayerPopups(prev => prev.filter(p => p.id !== id));
     }, ANIM.popupLifetime);
   };
@@ -123,6 +160,22 @@ export function CombatScene() {
   const prevHpRef = useRef(curHp);
   const prevBlockRef = useRef(curBlock);
   const prevBuffsRef = useRef<string>(JSON.stringify(curBuffs ?? []));
+
+  useLayoutEffect(() => {
+    const enemy = useGame.getState().combat?.enemies.find(entry => entry.uid === actingEnemyUid && !entry.isDead);
+    if (!enemy) { setEnemyAction(undefined); return; }
+    const appearance = enemyBattleStyle(enemy);
+    const path = prefersReducedBattleMotion() ? undefined : battlePath(stageRef.current, enemy.uid, true);
+    const motion: BattleCue = {
+      token: ++motionSerial.current, kind: enemy.intent.type.includes('attack') ? 'attack' : appearance.style === 'guard' ? 'guard' : 'cast',
+      ...appearance, approach: appearance.style === 'melee' ? path?.approach : undefined,
+    };
+    const flight = path && appearance.style === 'projectile' && appearance.form ? {
+      ...path, style: 'projectile' as const, tone: appearance.tone, form: appearance.form,
+      duration: ANIM.enemyActionLeadMs, target: 'hero',
+    } : undefined;
+    setEnemyAction({ uid: enemy.uid, motion, flight });
+  }, [actingEnemyUid]);
 
   useEffect(() => {
     if (!curBuffs) return;
@@ -137,17 +190,25 @@ export function CombatScene() {
 
     // 伤害飘字：HP 下降时显示
     const hpDelta = prevHpRef.current - curHp;
+    const blockDelta = prevBlockRef.current - curBlock;
+    if (hpDelta > 0 || blockDelta > 0) {
+      const token = ++motionSerial.current;
+      const impact: AttackImpact = {
+        token, blocked: hpDelta <= 0, hits: 1, style: enemyAction?.motion.style ?? 'melee',
+        tone: enemyAction?.motion.tone ?? 'ember', form: enemyAction?.motion.form, heavy: hpDelta >= SHAKE_HEAVY_DAMAGE,
+      };
+      setHeroCue({ token, kind: impact.blocked ? 'parry' : 'hit' });
+      setHeroImpact(impact);
+      scheduleFx(() => setHeroImpact(current => current?.token === token ? undefined : current), ANIM.enemySlashMs);
+    }
     if (hpDelta > 0) {
-      pushPlayerPopup(`-${hpDelta}`, '#ff4a3a');
+      pushPlayerPopup(`-${hpDelta}`, '#ff9177');
     } else if (hpDelta < 0) {
       pushPlayerPopup(`+${-hpDelta} HP`, '#5acc5a');
     }
 
-    // 格挡消耗飘字：仅当 HP 未下降（说明格挡吸收了伤害）时不重复显示
-    // 当 block 下降但 HP 不变时，可能是纯格挡消耗效果
-    const blockDelta = prevBlockRef.current - curBlock;
-    if (blockDelta > 0 && hpDelta <= 0) {
-      pushPlayerPopup(`-${blockDelta} 格挡`, '#8a8580');
+    if (blockDelta > 0) {
+      pushPlayerPopup(`格挡 ${blockDelta}`, '#b1e2ff');
     }
 
     // Debuff 飘字：检测新增或叠加的 debuff
@@ -174,14 +235,14 @@ export function CombatScene() {
     prevHpRef.current = curHp;
     prevBlockRef.current = curBlock;
     prevBuffsRef.current = JSON.stringify(curBuffs);
-  }, [curHp, curBlock, curBuffs, actingEnemyUid]);
+  }, [curHp, curBlock, curBuffs, actingEnemyUid, enemyAction?.motion.style, enemyAction?.motion.tone, enemyAction?.motion.form]);
 
   // ---- 键盘操作 ----
   // 必须声明在 `if (!combat) return null` 之前（React hooks 规则）；
   // 真正是否响应由 enabled 控制。
-  const kbEnabled = !!combat && combat.isPlayerTurn && !combat.animating && !combat.cardSelect;
+  const kbEnabled = !!combat && !presentation && combat.isPlayerTurn && !combat.animating && !combat.endTurnRequested && !combat.cardSelect && !combat.potionChoices && !isCombatOver(combat);
   const overlayOpen = showLog || !!combat?.cardSelect || pileView !== null
-    || targetingMode !== 'none' || potionTargetingIndex !== null;
+    || selectedCard !== null || potionTargetingIndex !== null;
 
   useKeyboardShortcuts(kbEnabled, {
     onNumber: (n) => {
@@ -190,25 +251,19 @@ export function CombatScene() {
       if (!card) return;
       if (!canPlayCard(card, combat).ok) return;
       const alive = combat.enemies.filter(e => !e.isDead && e.currentHp > 0);
-      if (card.target === 'enemy' || card.target === 'random_enemy') {
-        if (alive.length === 0) return;
-        playCardFromHand(card.uid, alive[0].uid);
-        triggerCardEffect(card, alive[0].uid);
-      } else {
-        playCardFromHand(card.uid, null);
-        triggerCardEffect(card, null);
-      }
+      if (card.target === 'enemy' && alive.length === 0) return;
+      playAndShow(card, card.target === 'enemy' ? alive[0].uid : null);
       setSelectedCard(null);
-      setTargetingMode('none');
+      setPotionTargetingIndex(null);
     },
     onEndTurn: () => {
-      if (combat && combat.isPlayerTurn && !combat.animating) endPlayerTurn();
+      if (combat && combat.isPlayerTurn && !combat.animating) handleEndTurn();
     },
     onPotion: (n) => {
       if (!combat) return;
       const potion = player.potions[n - 1];
       if (!potion) return;
-        if (potion.effect.targetable === 'enemy' || potion.effect.targetable === 'all_enemies') {
+      if (potion.effect.targetable === 'enemy') {
         const alive = combat.enemies.filter(e => !e.isDead && e.currentHp > 0);
         if (alive.length === 0) return;
         drinkPotion(n - 1, alive[0].uid);
@@ -221,7 +276,6 @@ export function CombatScene() {
       if (pileView) { setPileView(null); return; }
       if (combat?.cardSelect) { cancelCardSelect(); return; }
       setSelectedCard(null);
-      setTargetingMode('none');
       setPotionTargetingIndex(null);
     },
     onKey: (key) => {
@@ -231,154 +285,163 @@ export function CombatScene() {
     captureEscape: overlayOpen,
   });
 
-  if (!combat) return null;
+  if (!combat || !visibleCombat) return null;
 
-  // 移动端尺寸适配
-  // 注意：角色和怪物精灵容器均为正方形 size×size
-  const charSize = isMobile ? 90 : 180;
-  const enemySize = isMobile ? 75 : 140;
-  const cardSmall = isMobile;
-  const handHeight = isMobile ? 100 : 200;
-  const fanAngle = isMobile ? 3 : 6;
-  const fanLift = isMobile ? 0.6 : 1.2;
-  const battlefieldPadding = isMobile ? 'px-2 pb-20' : 'px-20 pb-32';
+  const actorSlots = visibleCombat.enemies.map(enemy => ({ enemy, dying: false }));
+  for (const ghost of [...dyingGhosts].sort((a, b) => a.slot - b.slot)) {
+    if (!actorSlots.some(slot => slot.enemy.uid === ghost.enemy.uid)) actorSlots.splice(ghost.slot, 0, { enemy: ghost.enemy, dying: true });
+  }
+  const actors = actorSlots.length;
+  const actingEnemy = combat.enemies.find(enemy => enemy.uid === actingEnemyUid);
+  const enemyMove = actingEnemy?.def.moves.find(move => move.id === actingEnemy.nextMoveId);
+  const charSize = isMobile ? 92 : 214;
+  const enemySize = isMobile ? (actors > 2 ? 60 : 86) : (actors > 3 ? 106 : 168);
+  const inputActive = kbEnabled;
+  const selected = inputActive ? combat.hand.find(card => card.uid === selectedCard) : undefined;
+  const hovered = inputActive ? combat.hand.find(card => card.uid === hoveredCard) : undefined;
+  const targetedPotion = inputActive && potionTargetingIndex !== null ? player.potions[potionTargetingIndex] : undefined;
+  const inspectCard = !targetedPotion ? selected ?? hovered : undefined;
 
-  const hoveredCardData = combat.hand.find(c => c.uid === hoveredCard);
-
-  const handleCardClick = (cardUid: string) => {
-    const card = combat.hand.find(c => c.uid === cardUid);
-    if (!card) return;
-    if (card.cost > combat.energy) return;
-
-    if (selectedCard === cardUid) {
+  const handleCardClick = (card: CardInstance) => {
+    if (!inputActive || !canPlayCard(card, combat).ok) return;
+    setPotionTargetingIndex(null);
+    if (card.uid === selectedCard) {
       setSelectedCard(null);
-      setTargetingMode('none');
-      return;
-    }
-
-    if (card.target === 'self' || card.target === 'all_enemies') {
-      playCardFromHand(cardUid, null);
-      setSelectedCard(null);
-      // 触发卡牌使用特效
-      triggerCardEffect(card, null);
+    } else if (card.target === 'enemy') {
+      setSelectedCard(card.uid);
     } else {
-      setSelectedCard(cardUid);
-      setTargetingMode('enemy');
+      setSelectedCard(null);
+      playAndShow(card, null);
     }
   };
 
   const handleEnemyClick = (enemyUid: string) => {
-    // 药水目标选择模式
-    if (potionTargetingIndex !== null) {
-      const potion = player.potions[potionTargetingIndex];
-      if (potion) {
-        drinkPotion(potionTargetingIndex, enemyUid);
-        SFX.potion();
-      }
+    if (!inputActive || !combat.enemies.some(enemy => enemy.uid === enemyUid && !enemy.isDead && enemy.currentHp > 0)) return;
+    if (potionTargetingIndex !== null && targetedPotion) {
+      drinkPotion(potionTargetingIndex, enemyUid);
+      SFX.potion();
       setPotionTargetingIndex(null);
-      return;
-    }
-    if (targetingMode === 'enemy' && selectedCard) {
-      setAttackingEnemyId(enemyUid);
-      const card = combat.hand.find(c => c.uid === selectedCard);
-      playCardFromHand(selectedCard, enemyUid);
+    } else if (selected) {
+      playAndShow(selected, enemyUid);
       setSelectedCard(null);
-      setTargetingMode('none');
-      setTimeout(() => setAttackingEnemyId(null), ANIM.attackerLunge);
-      // 触发卡牌使用特效
-      if (card) triggerCardEffect(card, enemyUid);
     }
   };
 
+  const playAndShow = (card: CardInstance, targetEnemyUid: string | null) => {
+    const before = useGame.getState().combat;
+    if (motionLocked.current || !before || !before.isPlayerTurn || before.animating || !canPlayCard(card, before).ok) return;
+    playCardFromHand(card.uid, targetEnemyUid);
+    const after = useGame.getState().combat;
+    if (!after || after === before) return;
+    setHoveredCard(null);
 
-  // 根据卡牌类型触发对应视觉效果
-  const triggerCardEffect = (
-    card: {
-      type: string;
-      effects: {
-        damage?: number;
-        block?: number;
-        hits?: number;
-        poison?: number;
-        weak?: number;
-        vulnerable?: number;
-        frail?: number;
-        strength?: number;
-        dexterity?: number;
-        focus?: number;
-        draw?: number;
-        energyGain?: number;
-        heal?: number;
-        channelLightning?: number;
-        channelFrost?: number;
-        channelDark?: number;
-        channelPlasma?: number;
-        enterStance?: string;
-        custom?: string;
-        customValue?: number;
-      };
-    },
-    targetEnemyUid: string | null
-  ) => {
-    const now = Date.now();
-    const e = card.effects;
-
-    // 通用出牌音效
-    SFX.playCard();
-
-    // 攻击牌或造成伤害 → 刀光斩击 + 伤害飘字 + 音效
-    if (card.type === 'attack' || (e.damage ?? 0) > 0) {
-      const hits = e.hits ?? 1;
-      const dmg = e.damage ?? 0;
-      // 攻击音效：多段暴击用重击音
-      if (hits >= 3 || dmg >= 15) SFX.heavyAttack();
-      else SFX.attack();
-      if (targetEnemyUid) {
-        setSlashEffects(prev => ({ ...prev, [targetEnemyUid]: now }));
-        for (let i = 0; i < hits; i++) {
-          setTimeout(() => pushEnemyPopup(targetEnemyUid, `-${dmg}`, '#ff6b4a', hits >= 3), i * ANIM.multiHitPopupGap);
-        }
-      } else {
-        // 全体攻击
-        const all: Record<string, number> = {};
-        combat.enemies.forEach(en => { all[en.uid] = now; });
-        setSlashEffects(all);
-        combat.enemies.forEach(en => {
-          for (let i = 0; i < hits; i++) {
-            setTimeout(() => pushEnemyPopup(en.uid, `-${dmg}`, '#ff6b4a', false), i * ANIM.multiHitPopupGap);
-          }
-        });
+    const e = card.upgraded && card.upgradedEffects ? card.upgradedEffects : card.effects;
+    const blockGained = after.playerBlock - before.playerBlock;
+    const targets = before.enemies.filter(enemy => !enemy.isDead && enemy.currentHp > 0);
+    const affected = targets.filter(enemy => {
+      const next = after.enemies.find(entry => entry.uid === enemy.uid);
+      return next && (next.currentHp < enemy.currentHp || next.block < enemy.block);
+    });
+    const caster = before.characterId === 'watcher' || before.characterId === 'defect';
+    const attacking = card.type === 'attack' || (e.damage ?? 0) > 0 || (caster && affected.length > 0);
+    const appearance = cardBattleStyle(card, before.characterId, attacking, blockGained > 0, before.orbs[0]);
+    const kind: HeroMotion = attacking ? 'attack' : appearance.style === 'guard' ? 'guard' : 'cast';
+    const token = ++motionSerial.current;
+    const reduced = prefersReducedBattleMotion();
+    const aim = affected.length ? affected : targets;
+    const destination = targetEnemyUid ?? aim[Math.floor(aim.length / 2)]?.uid;
+    const approach = !reduced && destination && appearance.style === 'melee'
+      ? battlePath(stageRef.current, destination)?.approach : undefined;
+    const range = appearance.style === 'projectile' || appearance.style === 'wave' ? appearance.style : undefined;
+    const traced = caster && (appearance.form === 'lightning' || appearance.form === 'fireball');
+    const contact = approach ? ANIM.meleeContactMs : traced ? ANIM.casterContactMs : range ? ANIM.projectileContactMs : ANIM.spellContactMs;
+    const flights: BattleTrajectory[] = [];
+    if (!reduced && range && appearance.form && destination) {
+      const spread = range === 'wave' || (!targetEnemyUid && affected.length > 1);
+      for (const uid of spread ? aim.map(enemy => enemy.uid) : [destination]) {
+        const trajectory = battlePath(stageRef.current, uid, false, caster);
+        if (trajectory) flights.push({ ...trajectory, style: range, tone: appearance.tone, form: appearance.form, duration: contact, target: uid, traced });
       }
     }
+    setHeroCue({ kind, token, title: card.name, ...appearance, approach });
+    SFX.playCard();
 
-    // 防御/格挡 → 盾牌光环 + 音效
-    if ((e.block ?? 0) > 0) {
-      setShieldEffect(now);
-      pushPlayerPopup(`+${e.block} 格挡`, '#5a9ecf');
+    const feedback = () => showCardContact(card, before, after, targetEnemyUid, { token, blocked: false, hits: 1, ...appearance });
+    if (reduced) {
+      feedback();
+      return;
+    }
+    motionLocked.current = true;
+    setPresentation({ before, flights });
+    scheduleFx(() => {
+      setPresentation({});
+      feedback();
+    }, contact);
+    scheduleFx(() => {
+      motionLocked.current = false;
+      setPresentation(undefined);
+    }, approach ? ANIM.meleeActionMs : contact + 55);
+  };
+
+  const showCardContact = (card: CardInstance, before: CombatState, after: CombatState, targetEnemyUid: string | null, impact: AttackImpact) => {
+    const e = card.upgraded && card.upgradedEffects ? card.upgradedEffects : card.effects;
+    const blockGained = after.playerBlock - before.playerBlock;
+    const hits = Math.max(1, e.custom === 'whirlwind' ? before.energy : e.custom === 'barrage' ? before.orbs.length : e.hits ?? 1);
+    const nextEnemies = new Map(after.enemies.map(enemy => [enemy.uid, enemy]));
+    const slashes: Record<string, AttackImpact> = {};
+    for (const enemy of before.enemies) {
+      if (enemy.isDead) continue;
+      const next = nextEnemies.get(enemy.uid);
+      // A summon can vanish with its owner without being struck.
+      if (!next && enemy.uid !== targetEnemyUid && card.target !== 'all_enemies') continue;
+      const damage = enemy.currentHp - Math.max(0, next?.currentHp ?? 0);
+      const blockLost = enemy.block - (next?.block ?? 0);
+      if (damage <= 0 && blockLost <= 0) continue;
+      const heavy = damage >= 15 || hits >= 3;
+      slashes[enemy.uid] = { ...impact, blocked: damage <= 0, hits, heavy };
+      if (damage > 0) pushEnemyPopup(enemy.uid, '-' + damage, '#ff896e', heavy);
+      if (blockLost > 0) pushEnemyPopup(enemy.uid, '格挡 ' + blockLost, '#9ed1ed');
+    }
+    const strikes = Object.values(slashes);
+    if (strikes.length) {
+      if (strikes.every(strike => strike.blocked)) SFX.block();
+      else if (impact.form === 'fireball' || impact.form === 'beam' || impact.form === 'orb' || impact.form === 'shard' || impact.form === 'lightning') SFX.spellImpact(impact.form);
+      else if (strikes.some(strike => strike.heavy)) SFX.heavyAttack();
+      else SFX.attack();
+      setSlashEffects(prev => ({ ...prev, ...slashes }));
+      scheduleFx(() => setSlashEffects(prev => Object.fromEntries(
+        Object.entries(prev).filter(([, strike]) => strike.token !== impact.token),
+      )), ANIM.enemySlashMs);
+    }
+
+    if (blockGained > 0) {
+      pushPlayerPopup('+' + blockGained + ' 格挡', '#9ed1ed');
       SFX.block();
     }
 
-    // 中毒 → 绿色毒液飘字
-    if ((e.poison ?? 0) > 0 && targetEnemyUid) {
-      pushEnemyPopup(targetEnemyUid, `中毒 ${e.poison}`, '#5a8a3a');
+    for (const enemy of after.enemies) {
+      const previous = before.enemies.find(entry => entry.uid === enemy.uid);
+      if (!previous) continue;
+      for (const [id, label, color] of [['poison', '中毒', '#a4d56e'], ['weak', '虚弱', '#c2a1e4'],
+        ['vulnerable', '易伤', '#f59687'], ['frail', '脆弱', '#d1ab88']] as const) {
+        const delta = getBuff(enemy.buffs, id) - getBuff(previous.buffs, id);
+        if (delta > 0) pushEnemyPopup(enemy.uid, label + ' ' + delta, color);
+      }
     }
 
-    // 虚弱/易伤/脆弱 → 状态飘字
-    if ((e.weak ?? 0) > 0 && targetEnemyUid) pushEnemyPopup(targetEnemyUid, `虚弱 ${e.weak}`, '#7a5a8a');
-    if ((e.vulnerable ?? 0) > 0 && targetEnemyUid) pushEnemyPopup(targetEnemyUid, `易伤 ${e.vulnerable}`, '#a32633');
-    if ((e.frail ?? 0) > 0 && targetEnemyUid) pushEnemyPopup(targetEnemyUid, `脆弱 ${e.frail}`, '#8a6a4a');
-
-    // 力量/敏捷/集中 → 玩家身上飘字
-    if ((e.strength ?? 0) !== 0) pushPlayerPopup(`${e.strength! > 0 ? '+' : ''}${e.strength} 力量`, '#e84a3a');
-    if ((e.dexterity ?? 0) !== 0) pushPlayerPopup(`${e.dexterity! > 0 ? '+' : ''}${e.dexterity} 敏捷`, '#3a8a4a');
-    if ((e.focus ?? 0) !== 0) pushPlayerPopup(`${e.focus! > 0 ? '+' : ''}${e.focus} 集中`, '#5a9ecf');
+    const strength = getBuff(after.playerBuffs, 'strength') - getBuff(before.playerBuffs, 'strength');
+    const dexterity = getBuff(after.playerBuffs, 'dexterity') - getBuff(before.playerBuffs, 'dexterity');
+    const focusChange = getBuff(after.playerBuffs, 'focus') - getBuff(before.playerBuffs, 'focus');
+    for (const [delta, label, color] of [[strength, '力量', '#f39477'], [dexterity, '敏捷', '#a4d991'], [focusChange, '集中', '#9ed1ed']] as const) {
+      if (delta) pushPlayerPopup((delta > 0 ? '+' : '') + delta + ' ' + label, color);
+    }
 
     // 抽牌/能量 → 飘字
     if ((e.draw ?? 0) > 0) pushPlayerPopup(`抽 ${e.draw}`, '#e8e0d4');
     if ((e.energyGain ?? 0) > 0) pushPlayerPopup(`+${e.energyGain} 能量`, '#ffd700');
 
     // 治疗 → 绿色飘字
-    if ((e.heal ?? 0) > 0) pushPlayerPopup(`+${e.heal} HP`, '#5acc5a');
+    if (after.playerHp > before.playerHp) pushPlayerPopup(`+${after.playerHp - before.playerHp} 生命`, '#a4d991');
 
     // 能量球引导 → 飘字提示 + 音效
     if ((e.channelLightning ?? 0) > 0) { pushPlayerPopup(`⚡ × ${e.channelLightning}`, '#fce46a'); SFX.orbLightning(); }
@@ -403,9 +466,10 @@ export function CombatScene() {
   };
 
   const handleEndTurn = () => {
-    if (!combat.isPlayerTurn) return;
+    if (!inputActive || motionLocked.current) return;
     setSelectedCard(null);
-    setTargetingMode('none');
+    setPotionTargetingIndex(null);
+    setHoveredCard(null);
     SFX.cancel();
     endPlayerTurn();
   };
@@ -413,12 +477,14 @@ export function CombatScene() {
   // 药水丢弃处理
   const handlePotionContextMenu = (e: React.MouseEvent, index: number) => {
     e.preventDefault();
+    if (!inputActive) return;
     discardPotion(index);
     SFX.cancel();
   };
 
   // 移动端长按丢弃
   const handlePotionTouchStart = (index: number) => {
+    if (!inputActive) return;
     longPressTimer.current = setTimeout(() => {
       discardPotion(index);
       SFX.cancel();
@@ -437,20 +503,19 @@ export function CombatScene() {
   const midIndex = (handSize - 1) / 2;
 
   return (
-    <div className="fixed inset-0 flex flex-col sts-battlefield overflow-hidden">
-      {/* 战场背景层 */}
-      <BattlefieldBackground />
+    <div className="ash-combat fixed inset-0 flex flex-col sts-battlefield overflow-hidden" data-act={act} data-region={region}>
+      <div className="ash-combat-backdrop" aria-hidden="true" />
 
       {/* 顶栏 HUD */}
       <HudBar
         player={player}
-        hp={combat.playerHp}
-        maxHp={combat.playerMaxHp}
+        hp={visibleCombat.playerHp}
+        maxHp={visibleCombat.playerMaxHp}
         gold={player.gold}
       />
 
       {/* 牌堆计数器（点击查看；抽牌堆牌序需「冰冻之眼」） */}
-      <div className="absolute left-2 top-16 z-30 flex flex-col gap-1">
+      <div className="ash-combat-piles">
         {([
           ['draw', '抽牌堆'],
           ['discard', '弃牌堆'],
@@ -458,7 +523,7 @@ export function CombatScene() {
         ] as const).map(([key, label]) => (
           <button
             key={key}
-            className="px-2 py-1 rounded border border-iron bg-ash-lighter text-[11px] text-parchment hover:text-gold transition-colors"
+            className="ash-ui-button"
             onClick={() => setPileView(v => (v === key ? null : key))}
           >
             {label} {key === 'draw' ? combat.drawPile.length
@@ -469,23 +534,24 @@ export function CombatScene() {
       </div>
 
       {/* 战场主体 - 角色左侧 / 敌人右侧 */}
-      <div className={`flex-1 relative flex items-center justify-between ${battlefieldPadding}`}>
+      <div ref={stageRef} className="ash-combat-stage" data-enemies={actors}
+        data-beat={presentation ? (presentation.before ? 'approach' : 'recovery') : undefined}>
         {/* 左侧：角色区域 */}
-        <div className="relative z-10 flex flex-col items-center">
+        <div className="ash-combat-player relative flex flex-col items-center" data-rushing={!!heroCue?.approach || undefined}>
           <CharacterSprite
             name={player.character}
-            hp={combat.playerHp}
-            maxHp={combat.playerMaxHp}
-            block={combat.playerBlock}
-            buffs={combat.playerBuffs}
+            hp={visibleCombat.playerHp}
+            maxHp={visibleCombat.playerMaxHp}
+            block={visibleCombat.playerBlock}
+            buffs={visibleCombat.playerBuffs}
             character={player.character}
             size={charSize}
-            shieldEffect={shieldEffect}
-            orbs={combat.orbs}
-            maxOrbs={combat.maxOrbs}
-            focus={combat.focus}
-            stance={combat.stance}
-            mantra={combat.mantra}
+            motion={heroCue}
+            impact={heroImpact}
+            orbs={visibleCombat.orbs.map(orb => ({ ...orb, ...getOrbAmounts(visibleCombat, orb) }))}
+            maxOrbs={visibleCombat.maxOrbs}
+            stance={visibleCombat.stance}
+            mantra={visibleCombat.mantra}
           />
 
           {/* 玩家飘字层 - 角色立绘上方 */}
@@ -506,123 +572,93 @@ export function CombatScene() {
         </div>
 
         {/* 右侧：敌人区域 */}
-        <div className={`relative z-10 flex ${isMobile ? 'gap-4' : 'gap-10'} items-end`}>
-          {combat.enemies.map(enemy => (
+        <div className="ash-combat-enemies">
+          {actorSlots.map(({ enemy, dying }) => (
             <EnemySprite
               key={enemy.uid}
               enemy={enemy}
-              onClick={() => handleEnemyClick(enemy.uid)}
+              attackIntent={getEnemyAttackIntent(enemy, visibleCombat)}
+              onClick={dying ? undefined : () => handleEnemyClick(enemy.uid)}
               // 生命链接倒下但会复活的暗灵仍留在数组里（isDead=true）——
               // 它已经是「不可选目标」状态，这里别给可攻击高亮
-              isTargetable={targetingMode === 'enemy' && !enemy.isDead && enemy.currentHp > 0}
-              isHit={attackingEnemyId === enemy.uid}
-              isActing={actingEnemyUid === enemy.uid}
+              isTargetable={!dying && !!(selected || targetedPotion) && !enemy.isDead && enemy.currentHp > 0}
+              projection={!dying && selected && !enemy.isDead && enemy.currentHp > 0 ? previewTargetedAttack(selected, combat, enemy) : undefined}
+              motion={enemyAction?.uid === enemy.uid ? enemyAction.motion : undefined}
               size={enemySize}
-              slashEffect={slashEffects[enemy.uid]}
+              impact={slashEffects[enemy.uid]}
               damagePopups={enemyPopups[enemy.uid] ?? []}
-            />
-          ))}
-          {/* 击败残影：已从 combat.enemies 移除，只为播完淡出动画而短暂保留 */}
-          {dyingGhosts.map(({ enemy, token }) => (
-            <EnemySprite
-              key={`dying-${enemy.uid}-${token}`}
-              enemy={enemy}
-              size={enemySize}
-              isDying
+              isDying={dying}
             />
           ))}
         </div>
+        {presentation?.flights?.map(flight => <BattleTravel key={heroCue?.token + '/' + flight.target} flight={flight} />)}
+        {enemyAction?.flight && <BattleTravel key={enemyAction.motion.token} flight={enemyAction.flight} />}
       </div>
 
-      {/* 敌人回合横幅 */}
-      {!combat.isPlayerTurn && (
-        <div className="absolute top-1/3 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
-          <div
-            className="enemy-turn-banner px-8 py-3 rounded-lg text-2xl font-bold tracking-widest text-center"
-            style={{
-              fontFamily: 'var(--font-serif)',
-              color: '#ff6b4a',
-              background: 'linear-gradient(180deg, rgba(40,10,10,0.85), rgba(20,5,5,0.85))',
-              border: '2px solid #a32633',
-              boxShadow: '0 0 24px rgba(163, 38, 51, 0.7), inset 0 0 12px rgba(163, 38, 51, 0.3)',
-              textShadow: '0 2px 8px rgba(0,0,0,0.8), 0 0 12px rgba(255, 107, 74, 0.6)',
-            }}
-          >
-            ⚔ 敌人回合 ⚔
-          </div>
-        </div>
-      )}
+      {heroCue?.title ? <div key={heroCue.token} className="ash-action-caption" aria-hidden="true" data-motion={heroCue.kind}>{heroCue.title}</div>
+        : enemyMove && <div key={actingEnemyUid} className="ash-action-caption ash-enemy-caption" aria-hidden="true">{enemyMove.name}</div>}
 
       {/* 玩家受击闪屏 */}
       {playerHitFlash && (
         <div
-          className="absolute inset-0 z-30 pointer-events-none"
+          className="ash-player-hit-flash absolute inset-0 z-30 pointer-events-none"
           style={{
-            background: 'radial-gradient(ellipse at center, rgba(163, 38, 51, 0.35) 0%, rgba(163, 38, 51, 0.1) 60%, transparent 100%)',
+            background: 'radial-gradient(ellipse at center, rgba(163, 38, 51, 0.20) 0%, rgba(163, 38, 51, 0.1) 60%, transparent 100%)',
             animation: 'player-hit-flash 0.4s ease-out',
           }}
         />
       )}
 
-      {/* 卡牌预览（悬停时显示大卡） */}
-      {hoveredCardData && (
-        <CardPreview card={hoveredCardData} />
-      )}
-
-      {/* 左下角：能量球（移动端贴近左下角，避开手牌区），hover 显示说明 */}
-      <div className={`absolute ${isMobile ? 'left-2 bottom-2' : 'left-8 bottom-32'} z-20 flex flex-col items-center group`} role="status" aria-label={`当前能量 ${combat.energy}`}>
-        <div className="sts-energy-orb">
-          <span className="sts-energy-orb-text">{combat.energy}</span>
-          <span className="sts-energy-orb-label">能量</span>
+      <div className="ash-combat-dock">
+        <div className="ash-combat-controls">
+          <div className="ash-combat-energy" aria-label={'当前能量 ' + combat.energy}>
+            <span>{combat.energy}</span><b>能量</b>
+          </div>
+          <TurnCounter current={combat.turn} />
+          <button
+            onClick={handleEndTurn}
+            disabled={!inputActive}
+            aria-label="结束回合"
+            className="sts-end-turn-btn"
+            title={!isMobile ? '空格键结束回合' : undefined}
+          >
+            {combat.isPlayerTurn ? '结束回合' : '敌人回合'}
+          </button>
         </div>
-        {/* 能量球悬浮提示 */}
-        <div className="stance-tooltip" style={{ width: 180 }}>
-          <div className="stance-tooltip-title" style={{ color: '#5a9ecf' }}>能量</div>
-          <div className="stance-tooltip-desc">每回合开始时重置。打出卡牌需要消耗能量。</div>
-        </div>
-      </div>
 
-      {/* 左下角：回合计数器（能量球上方） */}
-      <div className={`absolute ${isMobile ? 'left-2 bottom-20' : 'left-10 bottom-56'} z-20`}>
-        <TurnCounter current={combat.turn} />
-      </div>
-
-      {/* 右下角：结束回合按钮（移动端贴近右下角，避开手牌区） */}
-      <div className={`absolute ${isMobile ? 'right-2 bottom-2' : 'right-12 bottom-40'} z-20`}>
-        <button
-          onClick={handleEndTurn}
-          disabled={!combat.isPlayerTurn}
-          aria-label="结束回合"
-          className="sts-end-turn-btn disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          结束回合
-        </button>
-        {/* 键盘操作提示（仅桌面端显示，移动端没有实体键盘） */}
-        {!isMobile && (
-          <div className="sts-key-hints mt-2 text-[10px] leading-relaxed text-parchment-dark/70 text-right select-none">
-            <div>数字键 1-9 / 0 出牌</div>
-            <div>空格 结束回合 · Q/W/E 药水</div>
-            <div>Esc 取消选择</div>
+        {(inspectCard || targetedPotion) && (
+          <div className="ash-combat-inspect">
+            {inspectCard && (
+              <>
+                <strong>{inspectCard.name}{inspectCard.upgraded ? '+' : ''}</strong>
+                <span>{inspectCard.upgraded ? (inspectCard.upgradedDescription ?? inspectCard.description) : inspectCard.description}</span>
+              </>
+            )}
+            {(selected || targetedPotion) && (
+              <button className="ash-ui-button" onClick={() => { setSelectedCard(null); setPotionTargetingIndex(null); }}>
+                取消选目标
+              </button>
+            )}
+            {targetedPotion && <strong>{targetedPotion.name} · 选择目标</strong>}
           </div>
         )}
-      </div>
 
-      {/* 底部：药水栏 + 手牌 */}
-      <div className={`absolute bottom-0 left-0 right-0 z-10 ${isMobile ? 'pb-1' : 'pb-4'}`}>
         {/* 药水栏（移动端隐藏文字只留图标，避免占高度） */}
         {player.potions.length > 0 && (
-          <div className={`flex gap-2 ${isMobile ? 'mb-1' : 'mb-3'} justify-center`}>
+          <div className={`ash-combat-potions flex gap-2 ${isMobile ? 'mb-1' : 'mb-3'} justify-center`}>
             {player.potions.map((potion, i) => {
               // 判断药水是否需要选择目标
-              const needsTarget = potion?.effect.targetable === 'enemy' || potion?.effect.targetable === 'all_enemies';
+              const needsTarget = potion?.effect.targetable === 'enemy';
               const isTargeting = potionTargetingIndex === i;
               return (
               <button
                 key={i}
+                disabled={!inputActive}
                 onClick={() => {
                   if (needsTarget && combat.enemies.length > 0) {
                     // 需要选目标：进入药水目标选择模式
-                    setPotionTargetingIndex(i);
+                    setSelectedCard(null);
+                    setPotionTargetingIndex(potionTargetingIndex === i ? null : i);
                   } else {
                     drinkPotion(i, null);
                     SFX.potion();
@@ -635,7 +671,6 @@ export function CombatScene() {
                 className={`flex items-center gap-1 rounded-lg border transition-all ${
                   isTargeting ? 'border-ember bg-ember/30' : 'border-gold/50 bg-ash-lighter/80'
                 } text-parchment hover:bg-ash-lighter ${isMobile ? 'sts-mobile-btn px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'}`}
-                style={isMobile ? { minHeight: 44 } : undefined}
                 title={`${potion?.name ?? '空瓶'}${potion?.auto ? '（自动触发，无法手动饮用）' : needsTarget ? '（点击选择目标）' : ''}（右键/长按丢弃）`}
               >
                 <PotionIcon size={isMobile ? 18 : 14} color={isTargeting ? '#e8622c' : '#c9a45c'} /> {isMobile ? '' : (potion?.name ?? '空瓶')}
@@ -646,64 +681,47 @@ export function CombatScene() {
           </div>
         )}
 
-        {/* 手牌弧形排列（移动端左右留出 56px 给能量球/结束按钮） */}
-        <div className="sts-hand-container" role="group" aria-label={`手牌，共 ${combat.hand.length} 张`} style={{ height: handHeight, paddingLeft: isMobile ? 56 : 0, paddingRight: isMobile ? 56 : 0 }}>
+        <div className="sts-hand-container ash-combat-hand" data-dense={handSize > 6 || undefined} role="group" aria-label={'手牌，共 ' + handSize + ' 张'}>
           {combat.hand.map((card, index) => {
             const offset = index - midIndex;
-            const angle = offset * fanAngle;
-            const lift = Math.abs(offset) * fanLift;
+            const disabled = !inputActive || !canPlayCard(card, combat).ok;
             return (
-              <div
+              <button
+                type="button"
                 key={card.uid}
                 className="sts-hand-card"
                 style={{
-                  transform: `rotate(${angle}deg) translateY(${lift}px)`,
-                  zIndex: handSize - Math.abs(offset),
+                  transform: 'rotate(' + offset * (isMobile ? 2 : 3) + 'deg) translateY(' + Math.abs(offset) * 1.65 + 'px)',
+                  zIndex: handSize - Math.floor(Math.abs(offset)),
                 }}
                 onMouseEnter={() => setHoveredCard(card.uid)}
                 onMouseLeave={() => setHoveredCard(null)}
+                onFocus={() => setHoveredCard(card.uid)}
+                onBlur={() => setHoveredCard(null)}
+                onClick={() => handleCardClick(card)}
+                aria-pressed={selected?.uid === card.uid}
+                aria-disabled={disabled}
               >
-                <Card
-                  card={card}
-                  onClick={() => handleCardClick(card.uid)}
-                  disabled={card.cost > combat.energy || !combat.isPlayerTurn}
-                  selected={selectedCard === card.uid}
-                  small={cardSmall}
-                />
-              </div>
+                <Card card={card} cost={getCardCost(card, combat)} disabled={disabled} selected={selected?.uid === card.uid} small={isMobile} />
+              </button>
             );
           })}
         </div>
       </div>
 
-      {/* 目标选择提示 */}
-      {targetingMode === 'enemy' && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 px-6 py-2 rounded-lg border-2 border-ember bg-ash-lighter/95 text-ember font-bold tracking-widest text-sm" style={{ fontFamily: 'var(--font-serif)', boxShadow: '0 0 20px rgba(232, 98, 44, 0.6)' }}>
-          选择目标
-        </div>
-      )}
-
-      {/* 药水目标选择提示 */}
-      {potionTargetingIndex !== null && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 px-6 py-2 rounded-lg border-2 border-green-500 bg-ash-lighter/95 text-green-400 font-bold tracking-widest text-sm" style={{ fontFamily: 'var(--font-serif)', boxShadow: '0 0 20px rgba(58, 138, 74, 0.6)' }}>
-          {player.potions[potionTargetingIndex]?.name} — 选择目标（点击敌人）
-        </div>
-      )}
-
       {/* 战斗日志切换按钮 */}
       <button
         onClick={() => setShowLog(!showLog)}
-        className={`absolute z-30 rounded-lg border border-gold/50 bg-ash-lighter/90 text-parchment hover:bg-ash-lighter transition-all ${isMobile ? 'top-14 right-2 px-2 py-1 text-[10px]' : 'top-20 right-4 px-3 py-1.5 text-xs'}`}
-        style={isMobile ? { minHeight: 36 } : undefined}
+        className="ash-ui-button ash-combat-log-toggle"
         aria-label="切换战斗日志"
       >
-        📋 日志
+        <ScrollIcon size={14} />日志
       </button>
 
       {/* 战斗日志面板 */}
       {showLog && (
         <div
-          className={`absolute z-30 rounded-lg border border-gold/40 bg-black/85 backdrop-blur overflow-y-auto ${isMobile ? 'top-24 right-2 w-64 max-h-60' : 'top-32 right-4 w-80 max-h-96'}`}
+          className={`absolute z-30 rounded-lg border border-gold/40 bg-black/85 backdrop-blur overflow-y-auto ${isMobile ? 'top-24 right-2 w-64 max-h-60' : 'top-28 right-4 w-80 max-h-96'}`}
         >
           <div className="sticky top-0 flex items-center justify-between px-3 py-1.5 bg-black/90 border-b border-gold/30">
             <span className="text-xs font-bold text-gold tracking-wider" style={{ fontFamily: 'var(--font-serif)' }}>战斗日志</span>
@@ -752,14 +770,13 @@ export function CombatScene() {
       )}
 
       {/* 选牌模态层 */}
-      <CardSelectOverlay />
+      {!presentation?.before && <CardSelectOverlay />}
 
       {/* 药水三选一 */}
-      <PotionChoiceOverlay />
+      {!presentation?.before && <PotionChoiceOverlay />}
     </div>
   );
 }
-
 // 战斗日志条目颜色
 function logTypeColor(type?: string): string {
   switch (type) {
@@ -771,84 +788,4 @@ function logTypeColor(type?: string): string {
     case 'system': return '#b8ad9e';
     default: return '#e8e0d4';
   }
-}
-
-function BattlefieldBackground() {
-  return (
-    <div className="absolute inset-0 pointer-events-none overflow-hidden">
-      {/* 远景墙壁 - 石窟氛围 */}
-      <div className="absolute inset-0" style={{
-        background: 'linear-gradient(180deg, #0a0805 0%, #1a1410 30%, #2a1f18 60%, #1a1410 100%)',
-      }} />
-
-      {/* 地面 - 暖色石板 */}
-      <div className="absolute bottom-0 left-0 right-0 h-2/5" style={{
-        background: 'linear-gradient(180deg, transparent 0%, #1a1208 30%, #2a1f10 100%)',
-      }} />
-
-      {/* 远景石柱 - 左 */}
-      <div className="absolute left-[8%] top-0 bottom-0 w-24 opacity-30" style={{
-        background: 'linear-gradient(180deg, #0a0805 0%, #2a2018 40%, #1a1408 100%)',
-        boxShadow: 'inset -8px 0 16px rgba(0,0,0,0.6), inset 8px 0 16px rgba(0,0,0,0.4)',
-      }} />
-      {/* 远景石柱 - 右 */}
-      <div className="absolute right-[8%] top-0 bottom-0 w-24 opacity-30" style={{
-        background: 'linear-gradient(180deg, #0a0805 0%, #2a2018 40%, #1a1408 100%)',
-        boxShadow: 'inset -8px 0 16px rgba(0,0,0,0.4), inset 8px 0 16px rgba(0,0,0,0.6)',
-      }} />
-
-      {/* 火把光效 - 左 */}
-      <div className="absolute left-[12%] top-[20%] w-24 h-24 opacity-70">
-        <div className="absolute inset-0 rounded-full bg-ember/20 blur-2xl" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-ember/40 blur-lg" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-8 rounded-full" style={{
-          background: 'linear-gradient(180deg, #ffd890 0%, #e8622c 60%, transparent 100%)',
-          filter: 'blur(2px)',
-          animation: 'ember-float 2s infinite alternate',
-        }} />
-      </div>
-      {/* 火把光效 - 右 */}
-      <div className="absolute right-[12%] top-[20%] w-24 h-24 opacity-70">
-        <div className="absolute inset-0 rounded-full bg-ember/20 blur-2xl" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-ember/40 blur-lg" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-8 rounded-full" style={{
-          background: 'linear-gradient(180deg, #ffd890 0%, #e8622c 60%, transparent 100%)',
-          filter: 'blur(2px)',
-          animation: 'ember-float 2.3s infinite alternate',
-        }} />
-      </div>
-
-      {/* 环境光晕 */}
-      <div className="absolute inset-0" style={{
-        background: 'radial-gradient(ellipse at 30% 40%, rgba(200, 150, 80, 0.08) 0%, transparent 50%), radial-gradient(ellipse at 70% 60%, rgba(150, 80, 200, 0.05) 0%, transparent 50%)',
-      }} />
-
-      {/* 暗角 - 强烈 */}
-      <div className="absolute inset-0" style={{
-        background: 'radial-gradient(ellipse at center, transparent 30%, rgba(0, 0, 0, 0.7) 100%)',
-      }} />
-
-      {/* 飘落火星粒子 */}
-      <div className="absolute inset-0">
-        {[...Array(12)].map((_, i) => (
-          <div
-            key={i}
-            className="absolute w-1 h-1 bg-ember/70 rounded-full"
-            style={{
-              left: `${5 + i * 8}%`,
-              top: `${15 + (i % 4) * 20}%`,
-              animation: `ember-float ${3 + (i % 3)}s infinite`,
-              animationDelay: `${i * 0.4}s`,
-              boxShadow: '0 0 4px rgba(232, 98, 44, 0.8)',
-            }}
-          />
-        ))}
-      </div>
-
-      {/* 地面雾气 */}
-      <div className="absolute bottom-0 left-0 right-0 h-32 opacity-40" style={{
-        background: 'linear-gradient(180deg, transparent 0%, rgba(100, 80, 60, 0.2) 50%, rgba(80, 60, 40, 0.3) 100%)',
-      }} />
-    </div>
-  );
 }

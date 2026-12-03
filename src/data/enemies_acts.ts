@@ -361,7 +361,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'escape',
         name: '逃跑',
-        intent: { type: 'unknown', description: '带着窃取的金币逃离战斗。' },
+        intent: { type: 'escape', description: '带着窃取的金币逃离战斗。' },
         asc: {},
         custom: 'thief_escape',
       },
@@ -408,7 +408,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'rally',
         name: '集结！',
-        intent: { type: 'unknown', description: '召唤 2 只随机小鬼。' },
+        intent: { type: 'summon', description: '召唤 2 只随机小鬼。' },
         asc: {},
         custom: 'gremlin_leader_rally',
       },
@@ -488,7 +488,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'spawn_orbs',
         name: '召唤能量球',
-        intent: { type: 'unknown', description: '召唤 2 个青铜球。' },
+        intent: { type: 'summon', description: '召唤 2 个青铜球。' },
         asc: {},
         custom: 'automaton_spawn_orbs',
       },
@@ -629,7 +629,7 @@ export const ACT2_ENEMIES: EnemyDef[] = [
       {
         id: 'spawn',
         name: '召唤',
-        intent: { type: 'unknown', description: '召唤至多 2 个火炬头。' },
+        intent: { type: 'summon', description: '召唤至多 2 个火炬头。' },
         asc: {},
         custom: 'collector_spawn',
       },
@@ -1076,7 +1076,7 @@ export const ACT3_ENEMIES: EnemyDef[] = [
       {
         id: 'spawn_dagger',
         name: '召唤匕首',
-        intent: { type: 'unknown', description: '召唤 1 个匕首（场上上限 4）。' },
+        intent: { type: 'summon', description: '召唤 1 个匕首（场上上限 4）。' },
         asc: { hard: { count: 2 } },
         custom: 'reptomancer_spawn_dagger',
       },

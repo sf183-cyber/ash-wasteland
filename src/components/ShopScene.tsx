@@ -2,13 +2,8 @@ import { useGame } from '../store';
 import { useState } from 'react';
 import { useIsMobile } from '../hooks/useIsMobile';
 import type { CardDef } from '../types';
-
-const RARITY_COLORS: Record<string, string> = {
-  common: '#dcdcdc',
-  uncommon: '#3498db',
-  rare: '#f1c40f',
-  special: '#9b59b6',
-};
+import { Card } from './Card';
+import { CoinIcon } from './Icons';
 
 export function ShopScene() {
   const shop = useGame(s => s.shopState);
@@ -19,6 +14,7 @@ export function ShopScene() {
   const removeCardAtShop = useGame(s => s.removeCardAtShop);
   const leaveShop = useGame(s => s.leaveShop);
   const isMobile = useIsMobile();
+  const region = useGame(state => state.map.region);
 
   const [removeMode, setRemoveMode] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
@@ -27,22 +23,15 @@ export function ShopScene() {
 
   if (removeMode) {
     return (
-      <div className="w-screen h-screen flex flex-col items-center justify-center overflow-auto" style={{ background: 'radial-gradient(ellipse at center, #4e2a2a 0%, #2e1a1a 100%)' }}>
+      <div className="ash-room w-screen h-screen flex flex-col items-center justify-center overflow-auto" data-room="shop" data-region={region}>
         <h2 className={`${isMobile ? 'text-xl' : 'text-3xl'} text-white mb-4`}>选择要移除的卡牌</h2>
         <div className={`grid ${isMobile ? 'grid-cols-4 gap-2' : 'grid-cols-5 gap-3'} max-w-4xl max-h-[60vh] overflow-y-auto p-4`}>
           {player.deck.map(card => (
-            <button
-              key={card.uid}
-              className={`${isMobile ? 'w-24 h-32' : 'w-32 h-44'} sts-shop-card rounded border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 hover:border-red-500 transition-all`}
-              style={{ borderColor: '#7f8c8d' }}
-              onClick={() => {
+            <button key={card.uid} className="ash-pick-card sts-shop-card" onClick={() => {
                 removeCardAtShop(card.uid);
                 setRemoveMode(false);
-              }}
-            >
-              <div className="text-xs font-bold">{card.name}{card.upgraded ? '+' : ''}</div>
-              <div className="text-[9px] text-gray-400 mt-1">{card.cost}费 {card.type}</div>
-              <div className="text-[9px] text-gray-300 mt-1 flex-1 overflow-hidden">{card.description}</div>
+              }}>
+              <Card card={card} small={isMobile} />
             </button>
           ))}
         </div>
@@ -54,12 +43,12 @@ export function ShopScene() {
   }
 
   return (
-    <div className="w-screen h-screen overflow-auto" style={{ background: 'radial-gradient(ellipse at center, #4e3a2a 0%, #2e1a1a 100%)' }}>
+    <div className="ash-room w-screen h-screen overflow-auto" data-room="shop" data-region={region}>
       <div className={`${isMobile ? 'max-w-full p-3' : 'max-w-6xl mx-auto p-6'}`}>
         {/* 头部 */}
         <div className="flex justify-between items-center mb-4">
           <h2 className={`${isMobile ? 'text-xl' : 'text-3xl'} text-yellow-400 font-bold`}>商店</h2>
-          <div className="text-white">💰 {player.gold}</div>
+          <div className="ash-shop-price"><CoinIcon size={17} />{player.gold} 金币</div>
         </div>
 
         {/* 卡牌 */}
@@ -190,22 +179,10 @@ export function ShopScene() {
 }
 
 function ShopCard({ card, price, canAfford, onBuy, small }: { card: CardDef; price: number; canAfford: boolean; onBuy: () => void; small?: boolean }) {
-  const color = RARITY_COLORS[card.rarity] || RARITY_COLORS.common;
   return (
-    <button
-      className={`${small ? 'sts-shop-card w-24 h-32' : 'sts-shop-card w-32 h-44'} rounded-md border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 transition-all`}
-      style={{ borderColor: color, opacity: canAfford ? 1 : 0.5 }}
-      disabled={!canAfford}
-      onClick={onBuy}
-    >
-      <div className="flex justify-between items-center mb-1">
-        <span className="text-xs font-bold bg-blue-600 px-1.5 rounded">{card.cost}</span>
-        <span className="text-[9px]" style={{ color }}>{card.rarity}</span>
-      </div>
-      <div className="text-xs font-bold mb-1">{card.name}</div>
-      <div className="text-[9px] text-gray-300 flex-1 overflow-hidden">{card.description}</div>
-      <div className="text-[8px] text-gray-500">{card.type}</div>
-      <div className="text-yellow-400 text-sm font-bold mt-1">💰 {price}</div>
+    <button className="ash-shop-offer" disabled={!canAfford} onClick={onBuy} aria-label={card.name + '，' + price + ' 金币'}>
+      <Card card={{ ...card, uid: card.id, upgraded: false, upgradeCount: 0 }} small={small} />
+      <span className="ash-shop-price"><CoinIcon size={15} />{price}</span>
     </button>
   );
 }

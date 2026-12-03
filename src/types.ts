@@ -7,6 +7,7 @@
 
 // -------------------- 角色 --------------------
 export type CharacterId = 'ironclad' | 'silent' | 'defect' | 'watcher';
+export type RunMode = 'standard' | 'relaxed';
 
 export interface CharacterDef {
   id: CharacterId;
@@ -135,6 +136,7 @@ export type BuffId =
   | 'dexterity'
   | 'dexterity_down'
   | 'focus'
+  | 'electrodynamics'
   | 'vulnerable'
   | 'weak'
   | 'frail'
@@ -255,9 +257,11 @@ export type IntentType =
   | 'unknown'
   | 'sleep'
   | 'stun'
-  | 'escape';
+  | 'escape'
+  | 'summon';
 
 export interface EnemyIntent {
+  ritual?: number;
   type: IntentType;
   damage?: number;
   hits?: number;
@@ -614,11 +618,14 @@ export interface MapNode {
   current: boolean;
 }
 
+export type ActOneRegion = 'foundry' | 'saltworks';
+
 export interface GameMap {
   nodes: MapNode[];
   act: number;             // 1-3
   currentNodeId: string | null;
   bossId: string | null;
+  region?: ActOneRegion;
 }
 
 // -------------------- 事件 --------------------
@@ -698,6 +705,7 @@ export interface CombatState {
   ascension: number;
   // 每回合抽牌加成（遗物如巨蛇之戒：常驻 +N）
   drawPerTurnBonus: number;
+  baseDrawPerTurn?: number;
   // 仅第一回合生效的额外抽牌（蛇戒/准备袋：原版是「战斗开始额外抽 2 张」）
   firstTurnDrawBonus: number;
   // 遗物要求补抽的牌数（哥布林之角、百年谜题），由 store/调用方兑现
@@ -747,6 +755,15 @@ export interface CombatState {
    * store 跑完 endPlayerTurn 后清空。
    */
   endTurnRequested?: boolean;
+  discardedThisTurn?: number;
+  pendingEcho?: CardReplay;
+}
+
+export interface CardReplay {
+  card: CardInstance;
+  targetUid: string | null;
+  cost: number;
+  xValue: number;
 }
 
 export interface LogEntry {
@@ -770,6 +787,7 @@ export interface CardSelectState {
   prompt: string;
   // 已选中的卡 uid
   selected: string[];
+  source?: 'hand' | 'discard';
   // 来源（哪个卡牌/事件触发的）
   sourceCardUid?: string;
   // 选牌后追加减的后续效果（如弃牌后抽等量）
@@ -815,6 +833,7 @@ export interface EventResult {
 // -------------------- 玩家与游戏状态 --------------------
 export interface PlayerState {
   character: CharacterId;
+  runMode?: RunMode;
   hp: number;
   maxHp: number;
   gold: number;
@@ -836,6 +855,7 @@ export interface MetaProgress {
 
 export type GamePhase =
   | 'character_select'
+  | 'departure'
   | 'map'
   | 'combat'
   | 'reward'
@@ -868,6 +888,7 @@ export interface GameState {
   /** 卡牌奖励：用实例而非定义，因为需要携带「已是升级版」的标记（A12 影响升级卡出现率） */
   rewardCards: CardInstance[];
   rewardRelic: RelicDef | null;
+  rewardRelicChoices: RelicDef[];
   rewardGold: number;
   rewardPotion: PotionDef | null;
   /** 篝火「捕梦网」的三选一卡牌（留空表示不处于该模式） */
@@ -889,6 +910,8 @@ export interface GameState {
    *   ② 同一场遭遇不能在紧接着的 2 场里重复
    */
   encounterHistory: string[];
+  visitedRegionalEvents: string[];
+  firstActContract: boolean;
   // 商店
   shopState: ShopState | null;
   // 战斗结果
@@ -898,6 +921,8 @@ export interface GameState {
     damageDealt: number;
     damageTaken: number;
   } | null;
+  /** Remaining enemies after the player commits the turn. An empty list still needs turn-end effects. */
+  enemyTurn: { remaining: string[] } | null;
   // 敌人回合动画状态
   actingEnemyUid: string | null;   // 当前正在行动的敌人UID
   playerHitFlash: boolean;         // 玩家受击闪屏

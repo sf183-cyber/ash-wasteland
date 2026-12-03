@@ -1,3 +1,4 @@
+import { Card } from './Card';
 // 抽牌堆 / 弃牌堆 / 消耗堆 查看器
 // 冰冻之眼（frozen_eye）：抽牌堆按真实顺序显示；未持有时只给数量与「牌序未知」提示。
 import type { CardInstance } from '../types';
@@ -41,21 +42,11 @@ export function PileViewer({ title, cards, ordered, hint, onClose }: PileViewerP
         {hint && <p className="text-xs text-gold mb-3">{hint}</p>}
 
         {ordered ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {cards.map((c, i) => (
-              <div
-                key={c.uid}
-                className="rounded border border-iron bg-black/40 p-2 text-xs text-parchment"
-              >
-                <div className="flex justify-between items-center">
-                  <span className="text-[10px] text-parchment-dark">#{i + 1}</span>
-                  <span className="text-[10px] text-blue-300">{c.cost} 费</span>
-                </div>
-                <div className="font-bold mt-1">
-                  {c.name}
-                  {c.upgraded ? '+' : ''}
-                </div>
-                <div className="text-[10px] text-parchment-dark mt-1">{c.description}</div>
+          <div className="ash-pile-grid">
+            {cards.map((card, index) => (
+              <div key={card.uid} className="ash-pile-entry">
+                <span className="ash-pile-index">#{index + 1}</span>
+                <Card card={card} small={isMobile} />
               </div>
             ))}
           </div>

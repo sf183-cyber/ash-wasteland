@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  CombatState,
   GameState,
   PlayerState,
   CardDef,
@@ -9,6 +10,9 @@ import type {
   RelicRarity,
   PotionDef,
   CharacterId,
+  RunMode,
+  ActOneRegion,
+  GameEvent,
   MetaProgress,
   EnemyInstance,
   EnemyDef,
@@ -20,18 +24,21 @@ import type {
 } from './types';
 import { RNG, generateSeed, seedFromLabel } from './rng';
 import { ANIM, SHAKE_HEAVY_DAMAGE } from './constants/anim';
-import { getCharacter } from './data/characters';
+import { getCharacter, getExpeditionDeck, getRunResources } from './data/characters';
+import { CHARACTER_BUILDS } from './data/builds';
 import { getCard, getCardsForCharacter, getColorlessRewardPool, CURSE_CARDS } from './data/cards';
 import { getEnemiesForAct, getEnemy } from './data/enemies';
 import { getRelic, RELICS } from './data/relics';
 import { POTIONS, getPotion } from './data/potions';
 import { EVENTS } from './data/events';
+import { ACT_ONE_REGIONS, CONTRACT_REWARD, type DepartureBargain } from './data/actOne';
 import {
   generateMap, canVisitNode, getNode, visitMapNode,
 } from './engine/mapgen';
 import {
   initCombat, playCard, isCombatOver, createEnemy,
   applyCombatEndRelics, nextCardUid,
+  reserveCardUids, reserveEnemyUids,
   resolveCardSelect, applyPotionToCombat, resolvePotionChoice,
 } from './engine/combat';
 import { prepareEnemyTurn, executeOneEnemyAction, finishEnemyTurn } from './engine/combat/state';
@@ -285,7 +292,7 @@ function saveMeta(meta: MetaProgress) {
 //   actingEnemyUid / playerHitFlash —— 纯动画态
 //   rng       —— 类实例，改存内部 state，恢复时用 new RNG(state) 重建
 const RUN_KEY = 'sts_run';
-const RUN_VERSION = 1;
+const RUN_VERSION = 3;
 
 interface SavedRun {
   v: number;
@@ -297,7 +304,7 @@ interface SavedRun {
 /** 跑局已结束（或还没开始）的阶段，不应该留下存档 */
 function isRunOver(phase: GameState['phase']): boolean {
   return phase === 'character_select' || phase === 'victory'
-    || phase === 'defeat' || phase === 'boss_victory';
+    || phase === 'defeat';
 }
 
 function saveRunSnapshot(state: GameStore) {
@@ -323,8 +330,12 @@ function saveRunSnapshot(state: GameStore) {
         currentEvent: state.currentEvent,
         eventSelect: state.eventSelect,
         eventResult: state.eventResult,
+        enemyTurn: state.enemyTurn,
+        pendingRelicPickup: state.pendingRelicPickup,
+        restCardChoices: state.restCardChoices,
         rewardCards: state.rewardCards,
         rewardRelic: state.rewardRelic,
+        rewardRelicChoices: state.rewardRelicChoices,
         rewardGold: state.rewardGold,
         rewardPotion: state.rewardPotion,
         pickedRewards: state.pickedRewards,
@@ -335,7 +346,9 @@ function saveRunSnapshot(state: GameStore) {
         // 遭遇组进度：不存的话，读档后 combatsThisAct 变 undefined，
         // 会让 Easy Pool 规则从头开始（第 5 场又打新手场）
     combatsThisAct: state.combatsThisAct,
-    encounterHistory: state.encounterHistory,
+        encounterHistory: state.encounterHistory,
+        visitedRegionalEvents: state.visitedRegionalEvents,
+        firstActContract: state.firstActContract,
       },
     };
     localStorage.setItem(RUN_KEY, JSON.stringify(payload));
@@ -349,11 +362,29 @@ function loadRunSnapshot(): SavedRun | null {
     const raw = localStorage.getItem(RUN_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedRun;
-    if (!parsed || parsed.v !== RUN_VERSION || !parsed.state?.player) return null;
+    if (!parsed || ![1, 2, RUN_VERSION].includes(parsed.v) || !parsed.state?.player) return null;
     return parsed;
   } catch {
     return null;
   }
+}
+
+function reserveSnapshotIds(state: Partial<GameState>) {
+  let card = 0;
+  let enemy = 0;
+  const visit = (value: unknown) => {
+    if (typeof value === 'string') {
+      const match = /^([ce])_(\d+)$/.exec(value);
+      if (!match || !Number.isSafeInteger(Number(match[2]) + 1)) return;
+      if (match[1] === 'c') card = Math.max(card, Number(match[2]) + 1);
+      else enemy = Math.max(enemy, Number(match[2]) + 1);
+    } else if (value && typeof value === 'object') {
+      for (const entry of Object.values(value)) visit(entry);
+    }
+  };
+  visit(state);
+  reserveCardUids(card);
+  reserveEnemyUids(enemy);
 }
 
 function clearRunSnapshot() {
@@ -449,15 +480,22 @@ export function spawnEnemiesWithMeta(
   act: number,
   rng: RNG,
   ascension: number,
-  ctx: { combatsIn?: number; encounterHistory?: string[] }
+  ctx: { combatsIn?: number; encounterHistory?: string[]; region?: ActOneRegion }
 ): {
   enemies: EnemyInstance[];
   tag?: 'louse' | 'slime' | 'gremlin' | 'thief';
   encId?: string;
 } {
+  const region = act === 1 && ctx.region ? ACT_ONE_REGIONS[ctx.region] : undefined;
+  if (region && type === 'monster') {
+    const pool = (ctx.combatsIn ?? 0) < 3 ? region.early : region.late;
+    const eligible = pool.filter(group => !ctx.encounterHistory?.includes(group.join('+')));
+    const group = rng.pick(eligible.length ? eligible : pool);
+    return { enemies: group.map(id => createEnemy(getEnemy(id)!, ascension, rng)), encId: group.join('+') };
+  }
   if (type === 'boss') {
     const bosses = getEnemiesForAct(act, 'boss');
-    const boss = rng.pick(bosses);
+    const boss = region ? getEnemy(region.boss)! : rng.pick(bosses);
     const party = [createEnemy(boss, ascension, rng)];
     // Boss 战同伴（如多努与德卡）：由 def.bossParty 声明
     const pushParty = (b: typeof boss) => {
@@ -477,7 +515,7 @@ export function spawnEnemiesWithMeta(
   }
   if (type === 'elite') {
     const elites = getEnemiesForAct(act, 'elite');
-    const elite = rng.pick(elites);
+    const elite = region ? getEnemy(rng.pick(region.elites))! : rng.pick(elites);
     const party = [createEnemy(elite, ascension, rng)];
     // 精英战自带的随从（wiki: 小鬼头目 alongside 2 random Gremlins、工头 alongside 2 Slavers）
     for (const def of rollParty(elite, rng)) {
@@ -528,7 +566,7 @@ export function generateCardRewards(
   charId: CharacterId,
   rng: RNG,
   ascension: number,
-  opts: { prismatic?: boolean; act?: number } = {}
+  opts: { prismatic?: boolean; act?: number; earlyDraft?: number } = {}
 ): CardInstance[] {
   // 棱柱碎片：卡牌奖励里出现其他角色的卡
   const allChars: CharacterId[] = ['ironclad', 'silent', 'defect', 'watcher'];
@@ -542,6 +580,10 @@ export function generateCardRewards(
   // 原版：第二、三幕的卡牌奖励有约 12.5% 概率直接是升级版；A12 让该概率减半
   const upgradedChance = ((opts.act ?? 1) >= 2 ? 0.125 : 0) * asc.upgradedCardRateMult;
 
+  const draft = opts.earlyDraft;
+  const support = draft && !opts.prismatic && draft <= 3
+    ? CHARACTER_BUILDS[charId][draft === 3 ? rng.int(0, 1) : draft - 1].cards
+    : [];
   for (let i = 0; i < 3; i++) {
     // 12% 稀有，38% 罕见，50% 普通
     let pool: CardDef[];
@@ -553,9 +595,12 @@ export function generateCardRewards(
     } else {
       pool = charCards.filter(c => c.rarity === 'common');
     }
-    if (pool.length === 0) pool = charCards;
-    if (pool.length > 0) {
-      const def = rng.pick(pool);
+    const available = charCards.filter(card => !rewards.some(reward => reward.id === card.id));
+    const guided = i === 0 ? available.filter(card => card.rarity !== 'rare' && support.includes(card.id)) : [];
+    const ranked = pool.filter(card => available.includes(card));
+    const choices = guided.length ? guided : ranked.length ? ranked : available;
+    if (choices.length > 0) {
+      const def = rng.pick(choices);
       const isUpgraded = upgradedChance > 0 && rng.next() < upgradedChance;
       rewards.push({
         ...cardDefToInstance(def),
@@ -674,7 +719,8 @@ interface GameStore extends GameState {
   /** 存档摘要（角色选择页展示用） */
   savedRunSummary: SavedRunSummary | null;
   // 游戏流程
-  startGame: (characterId: CharacterId, ascension?: number, seedLabel?: string) => void;
+  startGame: (characterId: CharacterId, ascension?: number, seedLabel?: string, mode?: RunMode, withDeparture?: boolean) => void;
+  chooseDeparture: (region: ActOneRegion, bargain: DepartureBargain | null) => void;
   /** 从 localStorage 恢复上一次未完成的跑局 */
   continueRun: () => void;
   /** 丢弃存档 */
@@ -697,9 +743,10 @@ interface GameStore extends GameState {
   cancelCardSelect: () => void;
   // 奖励
   chooseRewardCard: (card: CardInstance | null) => void;
-  takeRelic: () => void;
+  takeRelic: (relicId?: string) => void;
   takeGold: () => void;
-  takePotion: () => void;
+  takePotion: (replaceIndex?: number) => void;
+  skipRewardPotion: () => void;
   // 休息
   restHeal: () => void;
   restUpgrade: (cardUid: string) => void;
@@ -755,6 +802,7 @@ export const useGame = create<GameStore>((set, get) => ({
   eventResult: null,
   rewardCards: [],
   rewardRelic: null,
+  rewardRelicChoices: [],
   rewardGold: 0,
   rewardPotion: null,
   restCardChoices: [],
@@ -770,6 +818,9 @@ export const useGame = create<GameStore>((set, get) => ({
   shopState: null,
   lastCombatResult: null,
   lastCombatStats: null,
+  enemyTurn: null,
+  firstActContract: false,
+  visitedRegionalEvents: [],
   actingEnemyUid: null,
   playerHitFlash: false,
   screenShake: null,
@@ -781,7 +832,7 @@ export const useGame = create<GameStore>((set, get) => ({
   // 游戏流程
   // ============================================================
 
-  startGame: (characterId, ascension = 0, seedInput) => {
+  startGame: (characterId, ascension = 0, seedInput, mode = 'standard', withDeparture = false) => {
     // 原版「Set Seed」：玩家填了种子就用它（同一字符串 → 同一局），否则随机
     const seedLabel = (seedInput ?? '').trim();
     const seed = seedLabel ? seedFromLabel(seedLabel) : generateSeed();
@@ -790,7 +841,7 @@ export const useGame = create<GameStore>((set, get) => ({
     const charDef = getCharacter(characterId);
     const asc = getAscensionMods(ascension, characterId);
 
-    let deck: CardInstance[] = charDef.startDeck
+    let deck: CardInstance[] = (withDeparture ? getExpeditionDeck(charDef) : charDef.startDeck)
       .map(id => getCard(id))
       .filter((def): def is CardDef => def !== undefined)
       .map(cardDefToInstance);
@@ -805,11 +856,12 @@ export const useGame = create<GameStore>((set, get) => ({
     const startRelic = relicDefToInstance(startRelicDef);
 
     // A14：最大生命惩罚；A6：开局损失 10% 生命（先扣上限再按比例扣当前）
-    const maxHp = Math.max(1, charDef.maxHp - asc.maxHpPenalty);
+    const maxHp = Math.max(1, getRunResources(charDef, mode).maxHp - asc.maxHpPenalty);
     const hp = Math.max(1, Math.floor(maxHp * (1 - asc.startHpLossPercent)));
 
     const player: PlayerState = {
       character: characterId,
+      runMode: mode,
       hp,
       maxHp,
       gold: charDef.startGold,
@@ -823,7 +875,7 @@ export const useGame = create<GameStore>((set, get) => ({
     const map = generateMap(seed, 1, { eliteChanceMultiplier: asc.eliteChanceMultiplier });
 
     set({
-      phase: 'map',
+      phase: withDeparture ? 'departure' : 'map',
       seed,
       seedLabel: shownSeed,
       act: 1,
@@ -836,6 +888,7 @@ export const useGame = create<GameStore>((set, get) => ({
       rng,
       rewardCards: [],
       rewardRelic: null,
+      rewardRelicChoices: [],
       rewardGold: 0,
       rewardPotion: null,
       currentEvent: null,
@@ -850,6 +903,9 @@ export const useGame = create<GameStore>((set, get) => ({
       restCardChoices: [],
       lastCombatResult: null,
       lastCombatStats: null,
+      enemyTurn: null,
+      firstActContract: false,
+      visitedRegionalEvents: [],
       actingEnemyUid: null,
       pickedRewards: {
         cardTaken: false,
@@ -861,6 +917,28 @@ export const useGame = create<GameStore>((set, get) => ({
     });
   },
 
+  chooseDeparture: (region, bargain) => {
+    const state = get();
+    if (state.phase !== 'departure' || !Object.hasOwn(ACT_ONE_REGIONS, region)) return;
+    let player = state.player;
+    if (bargain === 'supplies' && player.hp > 8) {
+      player = { ...player, hp: player.hp - 8, gold: player.gold + 30 };
+    } else if (bargain === 'temper' && player.gold >= 22) {
+      const signature = { ironclad: 'bash', silent: 'neutralize', defect: 'zap', watcher: 'eruption' }[player.character];
+      player = { ...player, gold: player.gold - 22, deck: player.deck.map(card =>
+        card.id === signature ? { ...card, upgraded: true, upgradeCount: 1 } : card) };
+    } else if (bargain === 'contract' && player.gold >= 15) {
+      player = { ...player, gold: player.gold - 15 };
+    } else if (bargain !== null) return;
+
+    const map = generateMap(state.seed, 1, {
+      region,
+      eliteChanceMultiplier: getAscensionMods(state.ascension, player.character).eliteChanceMultiplier,
+    });
+    set({ player, map, firstActContract: bargain === 'contract', phase: 'map' });
+    SFX.confirm();
+  },
+
   continueRun: () => {
     const saved = loadRunSnapshot();
     if (!saved) {
@@ -869,34 +947,54 @@ export const useGame = create<GameStore>((set, get) => ({
     }
     const rng = new RNG(saved.rngState);
     const restored = { ...saved.state } as Partial<GameState>;
-
-    // 战斗中恢复：把「异步播放敌人回合」留下的瞬时态归零。
-    // 否则动画标志为 true、且没有任何循环会去推进它 → 界面卡死无法操作。
-    let combat = restored.combat ?? null;
-    if (combat) {
-      combat = {
-        ...combat,
-        animating: false,
-        pendingAction: null,
-        cardSelect: null,   // 存档时若停在选牌遮罩上，恢复后无法完成该交互
-        isPlayerTurn: true, // 保证玩家一定能重新操作
-      };
+    if (saved.v === 1 && restored.player) {
+      let gold = restored.player.gold;
+      // Version 1 credited combat gold before the player collected it.
+      if (restored.phase === 'reward' && restored.rewardCards?.length && !restored.pickedRewards?.goldTaken) {
+        gold -= restored.rewardGold ?? 0;
+      }
+      restored.player = { ...restored.player, gold, runMode: 'relaxed' };
     }
+
+    reserveSnapshotIds(restored);
+    const enemyTurn = restored.phase === 'combat' ? restored.enemyTurn ?? null : null;
+    const combat = restored.combat ? {
+      ...restored.combat,
+      animating: enemyTurn !== null,
+      isPlayerTurn: enemyTurn === null,
+      maxCardsPerTurn: restored.combat.maxCardsPerTurn ?? Number.POSITIVE_INFINITY,
+      discardPile: restored.combat.discardPile.filter(card =>
+        !restored.combat!.hand.some(held => held.uid === card.uid)
+        && !restored.combat!.retainedHand.some(held => held.uid === card.uid)),
+    } : null;
 
     set({
       ...restored,
       combat,
       rng,
+      enemyTurn,
+      pendingRelicPickup: restored.pendingRelicPickup ?? null,
+      restCardChoices: restored.restCardChoices ?? [],
+      rewardRelicChoices: restored.rewardRelicChoices ?? [],
       // 旧存档没有这两个字段（遭遇组是本轮才加的）：补默认值，
       // 否则 combatsThisAct 为 undefined 会让 Easy Pool 规则重新从头算。
       combatsThisAct: restored.combatsThisAct ?? 0,
       encounterHistory: restored.encounterHistory ?? [],
+      visitedRegionalEvents: restored.visitedRegionalEvents ?? [],
+      firstActContract: restored.firstActContract ?? false,
       actingEnemyUid: null,
       playerHitFlash: false,
       screenShake: null,
       hasSavedRun: false,
       savedRunSummary: null,
     });
+    if (restored.phase === 'combat' && combat) {
+      const result = isCombatOver(combat);
+      if (result) handleCombatEnd(result, get, set);
+      else if (enemyTurn) void playEnemyTurn(get, set);
+      else if (combat.endTurnRequested && !combat.cardSelect && !combat.potionChoices) get().endPlayerTurn();
+    }
+    if (restored.phase === 'reward') checkAllRewardsPicked(get, set);
     SFX.confirm();
   },
 
@@ -907,24 +1005,15 @@ export const useGame = create<GameStore>((set, get) => ({
 
   visitNode: (nodeId) => {
     const state = get();
+    if (state.phase !== 'map' || state.pendingRelicPickup) return;
     // 飞翼之靴：无视连线（Boss 除外）
     const travelFlags = computeRelicFlags(state.player.relics);
     if (!canVisitNode(state.map, nodeId, { anyNode: travelFlags.freeMapTravel })) return;
 
     const node = getNode(state.map, nodeId)!;
-    const newMap = visitMapNode(state.map, nodeId);
-
-    // 每访问一个节点算一层。
-    // （原先 floor 只在 startGame 时置 0、之后再没被改过，
-    //   导致「楼层」永远显示 0、meta.highestFloor 也永远统计不到最高层）
-    // zustand 的 set 是浅合并，这里先记一层，后续分支的 set 会保留它。
-    set({ floor: state.floor + 1 });
-
-    // 巨口存钱罐：每爬一层 +12 金币（在商店花过钱后失效由 enabled 标记控制）
-    const floorFlags = computeRelicFlags(state.player.relics);
-    if (floorFlags.goldPerFloor > 0 && !floorFlags.noGold) {
-      set({ player: { ...state.player, gold: state.player.gold + floorFlags.goldPerFloor } });
-    }
+    const entering = { map: visitMapNode(state.map, nodeId), floor: state.floor + 1 };
+    const gold = !travelFlags.noGold ? travelFlags.goldPerFloor : 0;
+    const player = gold > 0 ? { ...state.player, gold: state.player.gold + gold } : state.player;
 
     switch (node.type) {
       case 'monster':
@@ -936,14 +1025,15 @@ export const useGame = create<GameStore>((set, get) => ({
         const spawned = spawnEnemiesWithMeta(enemyType, state.act, state.rng, state.ascension, {
           combatsIn,
           encounterHistory: state.encounterHistory ?? [],
+          region: state.map.region,
         });
-        const combat = initCombat(state.player, spawned.enemies, state.rng, state.ascension);
+        const combat = initCombat(player, spawned.enemies, state.rng, state.ascension);
         // 只记最近 3 场：够「第一幕互斥」与「2 场内不重复」两条规则用
         const history = enemyType === 'monster' && spawned.encId
           ? [...(state.encounterHistory ?? []), spawned.encId].slice(-3)
           : (state.encounterHistory ?? []);
         set({
-          map: newMap, combat, phase: 'combat',
+          ...entering, player, combat, phase: 'combat',
           combatsThisAct: enemyType === 'monster' ? combatsIn + 1 : combatsIn,
           encounterHistory: history,
         });
@@ -953,8 +1043,8 @@ export const useGame = create<GameStore>((set, get) => ({
       }
       case 'rest': {
         // 进入篝火时的遗物（永恒之羽：回复 15% 最大生命；古茶具：下场战斗 +2 能量）
-        const restOut = dispatchMetaRelics(get().player, 'on_enter_rest');
-        set({ map: newMap, phase: 'rest', player: restOut.player, restCardChoices: [] });
+        const restOut = dispatchMetaRelics(player, 'on_enter_rest');
+        set({ ...entering, phase: 'rest', player: restOut.player, restCardChoices: [] });
         if (restOut.log.length > 0) SFX.heal();
         SFX.rest();
         break;
@@ -962,61 +1052,62 @@ export const useGame = create<GameStore>((set, get) => ({
       case 'shop': {
         const shop = generateShop(state.rng, state.player.character, computeRelicFlags(state.player.relics), state.ascension);
         // 进入商店时的遗物（餐券：回复 15 点生命）
-        const shopOut = dispatchMetaRelics(get().player, 'on_enter_shop');
-        set({ map: newMap, phase: 'shop', shopState: shop, player: shopOut.player });
+        const shopOut = dispatchMetaRelics(player, 'on_enter_shop');
+        set({ ...entering, phase: 'shop', shopState: shop, player: shopOut.player });
         SFX.confirm();
         break;
       }
       case 'event': {
-        const cur = get();
-        // 小箱子：每第 4 个问号房间变为宝箱房
-        if (hasRelic(cur.player.relics, 'tiny_chest')) {
-          const seen = getRelicCounter(cur.player.relics, 'tiny_chest') + 1;
+        let eventPlayer = player;
+        if (hasRelic(player.relics, 'tiny_chest')) {
+          const seen = getRelicCounter(player.relics, 'tiny_chest') + 1;
+          eventPlayer = { ...player, relics: setRelicCounter(player.relics, 'tiny_chest', seen >= 4 ? 0 : seen) };
           if (seen >= 4) {
-            const { gold, relic } = rollTreasureReward(state.rng, cur.player);
-            set({
-              map: newMap,
-              player: { ...cur.player, relics: setRelicCounter(cur.player.relics, 'tiny_chest', 0) },
-              phase: 'reward',
-              rewardGold: gold,
-              rewardRelic: relic,
-              rewardCards: [],
-              rewardPotion: null,
-            });
+            const { gold, relic } = rollTreasureReward(state.rng, eventPlayer);
+            set({ ...entering, player: eventPlayer, phase: 'reward', rewardGold: gold, rewardRelic: relic, rewardRelicChoices: [],
+              rewardCards: [], rewardPotion: null, pickedRewards: emptyRewardPicks() });
             SFX.relic();
             break;
           }
-          set({ player: { ...cur.player, relics: setRelicCounter(cur.player.relics, 'tiny_chest', seen) } });
         }
 
         // 按幕过滤事件池：事件可声明 act，未声明的视为通用事件
-        const pool = EVENTS.filter(e => e.act === undefined || e.act === state.act);
+        const regional: GameEvent[] = state.act === 1 && state.map.region
+          ? ACT_ONE_REGIONS[state.map.region].events.filter(event => !state.visitedRegionalEvents.includes(event.id))
+          : [];
+        const regular = EVENTS.filter(e => e.act === undefined || e.act === state.act);
+        const pool = regional.length ? regional : regular;
         // 念珠手链：问号房不再出现「普通敌人战斗」（即带 enterCombat 的事件）。
         // 44 个事件里仅 8 个带战斗，过滤后池子不会空；真为空时退回原池以免卡流程。
-        const noJunkFight = computeRelicFlags(get().player.relics).noCombatEvents
+        const noJunkFight = computeRelicFlags(eventPlayer.relics).noCombatEvents
           ? pool.filter(e => !e.choices.some(ch => ch.outcome.enterCombat || ch.outcome.combatEnemy))
           : pool;
-        const usable = noJunkFight.length > 0 ? noJunkFight : (pool.length > 0 ? pool : EVENTS);
+        const usable = noJunkFight.length > 0 ? noJunkFight : regular.filter(event =>
+          !event.choices.some(choice => choice.outcome.enterCombat || choice.outcome.combatEnemy));
         if (usable.length === 0) {
           // 事件池未填充，跳过到地图
-          set({ map: newMap, phase: 'map' });
+          set({ ...entering, phase: 'map', player: eventPlayer });
         } else {
           const event = state.rng.pick(usable);
-          set({ map: newMap, phase: 'event', currentEvent: event, eventSelect: null, eventResult: null });
+          set({ ...entering, phase: 'event', player: eventPlayer, currentEvent: event, eventSelect: null, eventResult: null,
+            visitedRegionalEvents: regional.includes(event) ? [...state.visitedRegionalEvents, event.id] : state.visitedRegionalEvents });
           SFX.event();
         }
         break;
       }
       case 'treasure': {
         // 宝箱：金币 + 遗物掉落
-        const { gold: treasureGold, relic: treasureRelic } = rollTreasureReward(state.rng, state.player);
+        const { gold: treasureGold, relic: treasureRelic } = rollTreasureReward(state.rng, player);
         set({
-          map: newMap,
+          ...entering,
+          player,
           phase: 'reward',
           rewardGold: treasureGold,
           rewardRelic: treasureRelic,
+          rewardRelicChoices: [],
           rewardCards: [],
           rewardPotion: null,
+          pickedRewards: emptyRewardPicks(),
         });
         SFX.relic();
         break;
@@ -1030,6 +1121,7 @@ export const useGame = create<GameStore>((set, get) => ({
 
   nextAct: () => {
     const state = get();
+    if (state.phase !== 'boss_victory' || state.pendingRelicPickup) return;
     const nextAct = state.act + 1;
     if (nextAct > 3) {
       // 通关：解锁该角色的下一级飞升（原版规则：击败第三幕 Boss 即解锁下一级）
@@ -1057,6 +1149,7 @@ export const useGame = create<GameStore>((set, get) => ({
     });
     set({
       act: nextAct,
+      firstActContract: false,
       map,
       phase: 'map',
       combat: null,
@@ -1075,12 +1168,7 @@ export const useGame = create<GameStore>((set, get) => ({
     });
   },
 
-  restartGame: () => {
-    const state = get();
-    const meta = { ...state.meta, totalDeaths: state.meta.totalDeaths + 1 };
-    saveMeta(meta);
-    set({ phase: 'character_select', meta });
-  },
+  restartGame: () => set({ phase: 'character_select' }),
 
   goToCharacterSelect: () => {
     set({ phase: 'character_select' });
@@ -1092,136 +1180,28 @@ export const useGame = create<GameStore>((set, get) => ({
 
   playCardFromHand: (cardUid, targetUid) => {
     const state = get();
-    if (!state.combat || !state.combat.isPlayerTurn) return;
-    const newCombat = playCard(
-      state.combat,
-      cardUid,
-      targetUid,
-      state.player,
-      state.player.relics,
-      state.rng
-    );
-
-    // 战斗中发放药水的卡牌（如「炼金」）：结算到玩家身上后清零
-    let player = state.player;
-    if (newCombat.potionGrants > 0) {
-      const pool = POTIONS.filter(p => !p.character || p.character === player.character);
-      const potions = [...player.potions];
-      for (let i = 0; i < newCombat.potionGrants && pool.length > 0; i++) {
-        if (potions.length >= player.potionSlots) break;
-        potions.push(state.rng.pick(pool));
-      }
-      player = { ...player, potions };
-      newCombat.potionGrants = 0;
-    }
-
-    set({ combat: newCombat, player });
-
-    const result = isCombatOver(newCombat);
-    if (result) {
-      setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
-      return;
-    }
-
-    // 时空扭曲（时间吞噬者）：第 12 张牌打完 → 你的回合立即结束。
-    // 引擎层跑不了敌人回合，只置位；这里收尾把标记清掉并真的结束回合
-    // （延迟一点让最后一张牌的特效播完；期间重复触发由 animating 兜住）。
-    if (newCombat.endTurnRequested) {
-      set({ combat: { ...newCombat, endTurnRequested: false } });
-      setTimeout(() => get().endPlayerTurn(), ANIM.timeWarpEndTurnMs);
-    }
+    const combat = state.combat;
+    if (!combat?.isPlayerTurn || combat.animating || combat.endTurnRequested || isCombatOver(combat)) return;
+    const next = playCard(combat, cardUid, targetUid, state.player, state.player.relics, state.rng);
+    if (next !== combat) commitCardResolution(next, get, set);
   },
 
   endPlayerTurn: () => {
     const state = get();
-    if (!state.combat || !state.combat.isPlayerTurn) return;
+    if (!state.combat?.isPlayerTurn || state.combat.animating || state.combat.cardSelect || state.combat.potionChoices || isCombatOver(state.combat)) return;
 
-    // 防止重复触发（异步循环运行时忽略后续调用）
-    if (state.combat.animating) return;
-
-    // 步骤A：玩家回合结束处理（同步）
-    let combat = prepareEnemyTurn(state.combat);
-    // 穹顶：本回合结束后直接进入下一个玩家回合（跳过敌人行动）
-    const skipEnemyTurn = hasBuff(combat.playerBuffs, 'extra_turn');
-    if (skipEnemyTurn) {
-      combat = { ...combat, playerBuffs: removeBuff(combat.playerBuffs, 'extra_turn') };
-    }
-    set({ combat: { ...combat, animating: true } });
+    let combat = prepareEnemyTurn(state.combat, state.rng);
+    const skip = hasBuff(combat.playerBuffs, 'extra_turn');
+    if (skip) combat = { ...combat, playerBuffs: removeBuff(combat.playerBuffs, 'extra_turn') };
+    const remaining = skip ? [] : combat.enemies.filter(enemy => !enemy.isDead).map(enemy => enemy.uid);
+    set({ combat: { ...combat, animating: true }, enemyTurn: { remaining } });
     SFX.turnStartEnemy();
-
-    // 取出存活的敌人列表（用于依序行动）；穹顶生效时列表为空，敌人不会行动
-    const aliveEnemies = skipEnemyTurn ? [] : combat.enemies.filter(e => !e.isDead);
-
-    // 辅助：延迟函数
-    const delay = (ms: number) => new Promise<void>(res => setTimeout(res, ms));
-
-    // 步骤B：异步逐个敌人行动
-    (async () => {
-      for (const enemy of aliveEnemies) {
-        // 若玩家已死，提前结束
-        const curCombat = get().combat;
-        if (!curCombat || curCombat.playerHp <= 0) break;
-
-        // 高亮当前正在行动的敌人
-        set({ actingEnemyUid: enemy.uid, playerHitFlash: false });
-
-        // 短暂延迟，让玩家看到高亮
-        await delay(ANIM.enemyActionLeadMs);
-
-        // 执行该敌人行动
-        const curState = get().combat;
-        if (!curState) break;
-        const enemyStillAlive = curState.enemies.find(e => e.uid === enemy.uid && !e.isDead);
-        if (!enemyStillAlive) continue;
-
-        const hpBeforeHit = curState.playerHp;
-        combat = executeOneEnemyAction(curState, enemy.uid, state.rng);
-        // 屏幕震动：受创即有反馈，单次掉血 ≥ SHAKE_HEAVY_DAMAGE 用重震。
-        // token 自增是为了让 effect 每次都重播（见 App.tsx）。
-        const takenNow = Math.max(0, hpBeforeHit - combat.playerHp);
-        const prevShake = get().screenShake;
-        set({
-          combat,
-          playerHitFlash: true,
-          screenShake: takenNow > 0
-            ? { token: (prevShake?.token ?? 0) + 1, heavy: takenNow >= SHAKE_HEAVY_DAMAGE }
-            : prevShake,
-        });
-        // 敌人攻击 → 玩家受击音效
-        if (enemy.intent?.type === 'attack' || enemy.intent?.type === 'attack_debuff') {
-          SFX.playerHit();
-        }
-
-        // 行动后延迟，让玩家看到受击效果
-        await delay(ANIM.enemyActionRecoverMs);
-        set({ playerHitFlash: false });
-
-        // 检查战斗是否结束
-        const midResult = isCombatOver(combat);
-        if (midResult) {
-          set({ actingEnemyUid: null, combat: { ...combat, animating: false } });
-          setTimeout(() => handleCombatEnd(midResult, get, set), ANIM.postCombatEndMs);
-          return;
-        }
-      }
-
-      // 步骤C：敌人回合结束处理
-      const finalState = get().combat;
-      if (!finalState) return;
-      combat = finishEnemyTurn(finalState, state.rng);
-      set({ combat: { ...combat, animating: false }, actingEnemyUid: null });
-      SFX.turnStartPlayer();
-
-      const result = isCombatOver(combat);
-      if (result) {
-        setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
-      }
-    })();
+    void playEnemyTurn(get, set);
   },
 
   usePotion: (index, targetUid) => {
     const state = get();
-    if (!state.combat) return;
+    if (!state.combat?.isPlayerTurn || state.combat.animating || state.combat.endTurnRequested || state.combat.cardSelect || state.combat.potionChoices || isCombatOver(state.combat)) return;
     const potion = state.player.potions[index];
     if (!potion) return;
 
@@ -1301,15 +1281,14 @@ export const useGame = create<GameStore>((set, get) => ({
       }
     }
 
-    // 药水也可能造成击杀（伤害/中毒），必须检查战斗是否结束
     const result = isCombatOver(combat);
-    if (result) {
-      setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
-    }
+    if (result) queueCombatEnd(result, get, set);
+    else scheduleForcedTurnEnd(get);
   },
 
   discardPotion: (index) => {
     const state = get();
+    if (state.phase === 'combat' && (!state.combat?.isPlayerTurn || state.combat.endTurnRequested)) return;
     const player = {
       ...state.player,
       potions: state.player.potions.filter((_, i) => i !== index),
@@ -1371,6 +1350,7 @@ export const useGame = create<GameStore>((set, get) => ({
     }
 
     set({ player: { ...state.player, deck }, pendingRelicPickup: null });
+    checkAllRewardsPicked(get, set);
     SFX.upgrade();
   },
 
@@ -1387,6 +1367,7 @@ export const useGame = create<GameStore>((set, get) => ({
       },
       pendingRelicPickup: null,
     });
+    checkAllRewardsPicked(get, set);
     SFX.confirm();
   },
 
@@ -1423,18 +1404,12 @@ export const useGame = create<GameStore>((set, get) => ({
     const sel = state.combat.cardSelect;
     if (sel.count >= 0 && sel.selected.length < sel.count) return; // 未选满
 
-    const newCombat = resolveCardSelect(state.combat, state.rng);
-    set({ combat: newCombat });
-
-    const result = isCombatOver(newCombat);
-    if (result) {
-      setTimeout(() => handleCombatEnd(result, get, set), ANIM.postCombatEndMs);
-    }
+    commitCardResolution(resolveCardSelect(state.combat, state.rng), get, set);
   },
 
   cancelCardSelect: () => {
     const state = get();
-    if (!state.combat?.cardSelect) return;
+    if (!state.combat?.cardSelect?.allowCancel) return;
     // 取消选牌：将 limbo 中的牌返回手牌，清除选牌状态
     const limboCards = state.combat.limboPile;
     set({
@@ -1445,6 +1420,7 @@ export const useGame = create<GameStore>((set, get) => ({
         cardSelect: null,
       },
     });
+    scheduleForcedTurnEnd(get);
   },
 
   // ============================================================
@@ -1453,9 +1429,12 @@ export const useGame = create<GameStore>((set, get) => ({
 
   chooseRewardCard: (card) => {
     const state = get();
+    if (state.phase !== 'reward' || state.pickedRewards.cardTaken || state.pendingRelicPickup) return;
     if (card) {
       // 奖励卡本身已是 CardInstance：保留它的 upgraded 标记（A12 的升级卡）与 uid
-      const inst: CardInstance = { ...card, uid: card.uid || nextCardUid() };
+      const offered = state.rewardCards.find(entry => entry.uid === card.uid);
+      if (!offered) return;
+      const inst = { ...offered };
       const player = {
         ...state.player,
         deck: [...state.player.deck, maybeUpgradeOnAdd(inst, state.player.relics)],
@@ -1476,24 +1455,28 @@ export const useGame = create<GameStore>((set, get) => ({
     checkAllRewardsPicked(get, set);
   },
 
-  takeRelic: () => {
+  takeRelic: (relicId) => {
     const state = get();
-    if (state.rewardRelic) {
-      const granted = grantRelic(state.player, state.rewardRelic);
-      const settled = settleRelicPickups(granted.player, granted.requests, state.rng, state.rewardRelic.name);
-      set({
-        player: settled.player,
-        rewardRelic: null,
-        pendingRelicPickup: settled.pickup,
-        pickedRewards: { ...state.pickedRewards, relicTaken: true },
-      });
-      SFX.relic();
-    }
+    if (state.phase !== 'reward' || state.pickedRewards.relicTaken || state.pendingRelicPickup) return;
+    const offers = state.rewardRelic ? [state.rewardRelic] : state.rewardRelicChoices;
+    const relic = relicId ? offers.find(offer => offer.id === relicId) : offers.length === 1 ? offers[0] : undefined;
+    if (!relic) return;
+    const granted = grantRelic(state.player, relic);
+    const settled = settleRelicPickups(granted.player, granted.requests, state.rng, relic.name);
+    set({
+      player: settled.player,
+      rewardRelic: null,
+      rewardRelicChoices: [],
+      pendingRelicPickup: settled.pickup,
+      pickedRewards: { ...state.pickedRewards, relicTaken: true },
+    });
+    SFX.relic();
     checkAllRewardsPicked(get, set);
   },
 
   takeGold: () => {
     const state = get();
+    if (state.phase !== 'reward' || state.pickedRewards.goldTaken || state.rewardGold <= 0) return;
     const player = {
       ...state.player,
       gold: state.player.gold + state.rewardGold,
@@ -1503,24 +1486,34 @@ export const useGame = create<GameStore>((set, get) => ({
     checkAllRewardsPicked(get, set);
   },
 
-  takePotion: () => {
+  takePotion: (replaceIndex) => {
     const state = get();
-    if (state.rewardPotion && state.player.potions.length < state.player.potionSlots) {
-      const player = {
-        ...state.player,
-        potions: [...state.player.potions, state.rewardPotion],
-      };
-      set({ player, rewardPotion: null, pickedRewards: { ...state.pickedRewards, potionTaken: true } });
-      SFX.potion();
-    }
+    if (state.phase !== 'reward' || state.pickedRewards.potionTaken || !state.rewardPotion) return;
+    const potions = [...state.player.potions];
+    if (replaceIndex !== undefined) {
+      if (!Number.isInteger(replaceIndex) || replaceIndex < 0 || replaceIndex >= potions.length) return;
+      potions[replaceIndex] = state.rewardPotion;
+    } else if (potions.includes(null)) {
+      potions[potions.indexOf(null)] = state.rewardPotion;
+    } else if (potions.length < state.player.potionSlots) {
+      potions.push(state.rewardPotion);
+    } else return;
+    set({ player: { ...state.player, potions }, rewardPotion: null, pickedRewards: { ...state.pickedRewards, potionTaken: true } });
+    SFX.potion();
+    checkAllRewardsPicked(get, set);
+  },
+
+  skipRewardPotion: () => {
+    const state = get();
+    if (state.phase !== 'reward' || !state.rewardPotion || state.pickedRewards.potionTaken) return;
+    set({ rewardPotion: null, pickedRewards: { ...state.pickedRewards, potionTaken: true } });
     checkAllRewardsPicked(get, set);
   },
 
   pickPotionCard: (index) => {
     const state = get();
     if (!state.combat?.potionChoices) return;
-    const combat = resolvePotionChoice(state.combat, index);
-    set({ combat });
+    commitCardResolution(resolvePotionChoice(state.combat, index), get, set);
     SFX.confirm();
   },
 
@@ -1638,9 +1631,9 @@ export const useGame = create<GameStore>((set, get) => ({
 
   buyCard: (index) => {
     const state = get();
-    if (!state.shopState) return;
+    if (state.phase !== 'shop' || !state.shopState || !Number.isInteger(index) || index < 0) return;
     const price = state.shopState.cardPrices[index];
-    if (state.player.gold < price) return;
+    if (!Number.isFinite(price) || state.player.gold < price || !state.shopState.cards[index]) return;
 
     const card = state.shopState.cards[index];
     const shopState = {
@@ -1658,9 +1651,9 @@ export const useGame = create<GameStore>((set, get) => ({
 
   buyRelic: (index) => {
     const state = get();
-    if (!state.shopState) return;
+    if (state.phase !== 'shop' || !state.shopState || !Number.isInteger(index) || index < 0) return;
     const price = state.shopState.relicPrices[index];
-    if (state.player.gold < price) return;
+    if (!Number.isFinite(price) || state.player.gold < price || !state.shopState.relics[index]) return;
 
     const relic = state.shopState.relics[index];
     const shopState = {
@@ -1676,10 +1669,10 @@ export const useGame = create<GameStore>((set, get) => ({
 
   buyPotion: (index) => {
     const state = get();
-    if (!state.shopState) return;
+    if (state.phase !== 'shop' || !state.shopState || !Number.isInteger(index) || index < 0) return;
     if (state.player.potions.length >= state.player.potionSlots) return;
     const price = state.shopState.potionPrices[index];
-    if (state.player.gold < price) return;
+    if (!Number.isFinite(price) || state.player.gold < price || !state.shopState.potions[index]) return;
 
     const potion = state.shopState.potions[index];
     const shopState = {
@@ -1730,7 +1723,7 @@ export const useGame = create<GameStore>((set, get) => ({
 
   chooseEventChoice: (choiceIndex) => {
     const state = get();
-    if (!state.currentEvent) return;
+    if (state.phase !== 'event' || !state.currentEvent || state.eventSelect || state.pendingRelicPickup) return;
     const choice = state.currentEvent.choices[choiceIndex];
     if (!choice) return;
     if (!meetsEventRequirement(choice, state.player)) return;
@@ -1808,6 +1801,8 @@ export const useGame = create<GameStore>((set, get) => ({
     const state = get();
     const sel = state.eventSelect;
     if (!sel) return;
+    const card = state.player.deck.find(entry => entry.uid === cardUid);
+    if (!card || (sel.mode === 'remove' && !isRemovable(card)) || (sel.mode === 'upgrade' && card.upgraded && !card.infiniteUpgrades)) return;
     if (sel.selected.includes(cardUid)) {
       set({ eventSelect: { ...sel, selected: sel.selected.filter(uid => uid !== cardUid) } });
       return;
@@ -1874,16 +1869,102 @@ export const useGame = create<GameStore>((set, get) => ({
 // 战斗结束处理
 // ============================================================
 
+type GetGame = () => GameStore;
+type SetGame = (partial: Partial<GameStore>) => void;
+
+function scheduleForcedTurnEnd(get: GetGame) {
+  const { combat, rng, floor } = get();
+  if (!combat?.endTurnRequested || combat.cardSelect || combat.potionChoices) return;
+  const turn = combat.turn;
+  setTimeout(() => {
+    const current = get();
+    if (current.phase === 'combat' && current.rng === rng && current.floor === floor
+      && current.combat?.turn === turn && current.combat.endTurnRequested) current.endPlayerTurn();
+  }, ANIM.timeWarpEndTurnMs);
+}
+
+function commitCardResolution(combat: CombatState, get: GetGame, set: SetGame) {
+  const state = get();
+  let player = state.player;
+  if (combat.potionGrants > 0) {
+    const pool = POTIONS.filter(potion => !potion.character || potion.character === player.character);
+    const potions = [...player.potions];
+    for (let index = 0; index < combat.potionGrants && potions.length < player.potionSlots && pool.length; index++) {
+      potions.push(state.rng.pick(pool));
+    }
+    player = { ...player, potions };
+    combat = { ...combat, potionGrants: 0, potions };
+  }
+  set({ combat, player });
+  const result = isCombatOver(combat);
+  if (result) queueCombatEnd(result, get, set);
+  else scheduleForcedTurnEnd(get);
+}
+
+function queueCombatEnd(result: 'victory' | 'defeat', get: GetGame, set: SetGame) {
+  const { rng, floor } = get();
+  setTimeout(() => {
+    if (get().rng === rng && get().floor === floor) handleCombatEnd(result, get, set);
+  }, ANIM.postCombatEndMs);
+}
+
+async function playEnemyTurn(get: GetGame, set: SetGame) {
+  const { rng, floor } = get();
+  const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+  const active = () => {
+    const state = get();
+    return state.phase === 'combat' && state.rng === rng && state.floor === floor && state.enemyTurn !== null;
+  };
+  while (active()) {
+    const { combat, enemyTurn } = get();
+    if (!combat || !enemyTurn) return;
+    const terminal = isCombatOver(combat);
+    if (terminal) {
+      set({ combat: { ...combat, animating: false }, enemyTurn: null, actingEnemyUid: null, playerHitFlash: false });
+      queueCombatEnd(terminal, get, set);
+      return;
+    }
+    const [uid, ...remaining] = enemyTurn.remaining;
+    if (!uid) {
+      const next = finishEnemyTurn(combat, rng);
+      set({ combat: { ...next, animating: false }, enemyTurn: null, actingEnemyUid: null, playerHitFlash: false });
+      const result = isCombatOver(next);
+      if (result) queueCombatEnd(result, get, set);
+      else SFX.turnStartPlayer();
+      return;
+    }
+    set({ actingEnemyUid: uid, playerHitFlash: false });
+    await delay(ANIM.enemyActionLeadMs);
+    if (!active()) return;
+    const current = get().combat;
+    if (!current) return;
+    const enemy = current.enemies.find(entry => entry.uid === uid && !entry.isDead);
+    const next = enemy ? executeOneEnemyAction(current, uid, rng) : current;
+    const damage = current.playerHp - next.playerHp;
+    const shake = get().screenShake;
+    set({
+      combat: next,
+      enemyTurn: { remaining },
+      playerHitFlash: damage > 0,
+      screenShake: damage > 0 ? { token: (shake?.token ?? 0) + 1, heavy: damage >= SHAKE_HEAVY_DAMAGE } : shake,
+    });
+    if (damage > 0) SFX.playerHit();
+    else if (enemy?.intent.type.includes('attack') && next.playerBlock < current.playerBlock) SFX.block();
+    await delay(ANIM.enemyActionRecoverMs);
+  }
+}
+
 function handleCombatEnd(
   result: 'victory' | 'defeat',
   get: () => GameStore,
   set: (partial: Partial<GameStore>) => void
 ) {
   const state = get();
+  if (state.phase !== 'combat' || !state.combat || isCombatOver(state.combat) !== result) return;
   if (result === 'defeat') {
     const meta = { ...state.meta, totalDeaths: state.meta.totalDeaths + 1 };
     saveMeta(meta);
-    set({ phase: 'defeat', meta });
+    set({ phase: 'defeat', meta, enemyTurn: null });
     SFX.defeat();
     return;
   }
@@ -1906,9 +1987,9 @@ function handleCombatEnd(
   // 应用战斗结束遗物（如 Burning Blood）与「自我修复」类 buff
   player = applyCombatEndRelics(player, 'victory', state.combat);
 
-  // 每场战斗结束后回复 10% 最大生命（降低难度）
-  const healAmount = Math.floor(player.maxHp * 0.1);
-  player.hp = Math.min(player.maxHp, player.hp + healAmount);
+  if (player.runMode !== 'standard') {
+    player.hp = Math.min(player.maxHp, player.hp + Math.floor(player.maxHp * 0.1));
+  }
 
   // A5：Boss 战后额外恢复缺失生命（A0–A4 为 100%，A5+ 降为 75%）
   if (isBoss) {
@@ -1916,21 +1997,23 @@ function handleCombatEnd(
   }
 
   // 金币奖励（A2/A3/A13 分别削减普通/精英/Boss 的金币掉落 25%）
-  const goldReward = computeCombatGold(
+  const contractCompleted = state.act === 1 && !!isElite && state.firstActContract;
+  const goldReward = (contractCompleted ? CONTRACT_REWARD : 0) + computeCombatGold(
     state.rng.int(10, 25),
     isBoss ? 'boss' : isElite ? 'elite' : 'monster',
     state.ascension,
   );
-  player.gold += goldReward;
 
   // 卡牌奖励
   const rewardCards = generateCardRewards(state.player.character, state.rng, state.ascension, {
     prismatic: hasRelic(state.player.relics, 'prismatic_shard'),
     act: state.act,
+    earlyDraft: state.map.region && currentNode?.type === 'monster' ? state.combatsThisAct : undefined,
   });
 
   // 遗物奖励（精英/Boss）
   let rewardRelic: RelicDef | null = null;
+  const rewardRelicChoices: RelicDef[] = [];
   if (isElite || isBoss) {
     const rarityPool: RelicRarity[] = isBoss
       ? ['boss']
@@ -1939,7 +2022,11 @@ function handleCombatEnd(
       rarityPool.includes(r.rarity) &&
       !state.player.relics.some(pr => pr.id === r.id)
     );
-    if (available.length > 0) {
+    if (isBoss) {
+      for (let index = 0; index < 3 && available.length; index++) {
+        rewardRelicChoices.push(available.splice(state.rng.int(0, available.length - 1), 1)[0]);
+      }
+    } else if (available.length > 0) {
       rewardRelic = state.rng.pick(available);
     }
   }
@@ -1959,10 +2046,13 @@ function handleCombatEnd(
   set({
     player,
     combat: null,
+    enemyTurn: null,
     phase: 'reward',
     rewardCards,
     rewardRelic,
+    rewardRelicChoices,
     rewardGold: goldReward,
+    firstActContract: contractCompleted ? false : state.firstActContract,
     rewardPotion,
     actingEnemyUid: null,
     playerHitFlash: false,
@@ -1985,18 +2075,23 @@ function handleCombatEnd(
   SFX.victory();
 }
 
+function emptyRewardPicks() {
+  return { cardTaken: false, relicTaken: false, potionTaken: false, goldTaken: false, removedCard: false };
+}
+
 function checkAllRewardsPicked(
   get: () => GameStore,
   set: (partial: Partial<GameStore>) => void
 ) {
   const state = get();
   const { pickedRewards, rewardRelic, rewardGold, rewardPotion } = state;
+  if (state.phase !== 'reward' || state.pendingRelicPickup) return;
 
   const allDone =
-    pickedRewards.cardTaken &&
-    (!rewardRelic || pickedRewards.relicTaken) &&
+    (state.rewardCards.length === 0 || pickedRewards.cardTaken) &&
+    ((!rewardRelic && !state.rewardRelicChoices.length) || pickedRewards.relicTaken) &&
     (rewardGold === 0 || pickedRewards.goldTaken) &&
-    (!rewardPotion || pickedRewards.potionTaken || state.player.potions.length >= state.player.potionSlots);
+    (!rewardPotion || pickedRewards.potionTaken);
 
   if (allDone) {
     // 检查是否 Boss 战后进入下一幕
@@ -2236,48 +2331,38 @@ function applyEventOutcome(
 // ============================================================
 // 跑局存档的自动落盘
 // ============================================================
-// 挂订阅而不是在 20 个 action 里逐个插 saveRunSnapshot()：
-//  · 阶段切换（进战斗/进商店/结算奖励…）立即落盘
-//  · 同阶段内的连续变化（每打一张牌）做 400ms 节流，避免高频 JSON.stringify
-let runSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
+// Persist each committed action. Animation-only renders do not rewrite the save.
 useGame.subscribe((state, prev) => {
   // 瓶中仙子：引擎在「这一击会致死」时自动消耗（damage.ts），
   // 玩家身上那份在这里统一扣掉（挂在订阅上，避免在 10 处战斗回调里逐个同步）。
   if (state.combat?.autoPotionUsed
     && prev?.combat?.autoPotionUsed !== state.combat.autoPotionUsed) {
     const used = state.combat.autoPotionUsed;
-    const idx = state.player.potions.findIndex(p => p?.id === used);
-    const potions = idx >= 0
-      ? state.player.potions.filter((_, i) => i !== idx)
-      : state.player.potions;
-    queueMicrotask(() => useGame.setState({
-      player: { ...state.player, potions },
-      combat: state.combat
-        ? { ...state.combat, autoPotionUsed: null, potions }
-        : null,
-    }));
+    queueMicrotask(() => {
+      const current = useGame.getState();
+      const combat = current.combat;
+      if (current.rng !== state.rng || current.floor !== state.floor || combat?.autoPotionUsed !== used) return;
+      const idx = current.player.potions.findIndex(p => p?.id === used);
+      const potions = idx >= 0 ? current.player.potions.filter((_, i) => i !== idx) : current.player.potions;
+      useGame.setState({ player: { ...current.player, potions }, combat: { ...combat, autoPotionUsed: null, potions } });
+    });
   }
 
   // 蠕动团「寄生」：引擎把「永久加入牌组」的卡记在 combat.pendingDeckAdds，
   // 在这里统一写进 player.deck 后清空（与瓶中仙子同一套交接模式，避免在战斗回调里逐个同步）。
   const pendingAdds = state.combat?.pendingDeckAdds;
-  if (pendingAdds && pendingAdds.length > 0) {
-    const deck = [...state.player.deck];
-    for (const cardId of pendingAdds) {
-      const def = getCard(cardId);
-      if (!def) continue;
-      deck.push({
-        ...def,
-        uid: nextCardUid(),
-        upgraded: false,
-        upgradeCount: 0,
-      });
-    }
-    queueMicrotask(() => useGame.setState({
-      player: { ...state.player, deck },
-      combat: state.combat ? { ...state.combat, pendingDeckAdds: [] } : null,
-    }));
+  if (pendingAdds?.length && pendingAdds !== prev?.combat?.pendingDeckAdds) {
+    queueMicrotask(() => {
+      const current = useGame.getState();
+      const combat = current.combat;
+      if (current.rng !== state.rng || current.floor !== state.floor || !combat?.pendingDeckAdds?.length) return;
+      const deck = [...current.player.deck];
+      for (const cardId of combat.pendingDeckAdds) {
+        const def = getCard(cardId);
+        if (def) deck.push(cardDefToInstance(def));
+      }
+      useGame.setState({ player: { ...current.player, deck }, combat: { ...combat, pendingDeckAdds: [] } });
+    });
   }
 
   if (isRunOver(state.phase)) {
@@ -2290,21 +2375,14 @@ useGame.subscribe((state, prev) => {
     return;
   }
 
-  if (prev && state.phase !== prev.phase) {
-    if (runSaveTimer) { clearTimeout(runSaveTimer); runSaveTimer = null; }
-    saveRunSnapshot(state);
-    if (!state.hasSavedRun) {
-      queueMicrotask(() => useGame.setState({
-        hasSavedRun: true, savedRunSummary: getSavedRunSummary(),
-      }));
-    }
-    return;
-  }
+  if (state.phase === prev.phase && state.rng === prev.rng && state.player === prev.player
+    && state.combat === prev.combat && state.enemyTurn === prev.enemyTurn && state.map === prev.map
+    && state.eventSelect === prev.eventSelect && state.eventResult === prev.eventResult
+    && state.shopState === prev.shopState && state.pickedRewards === prev.pickedRewards
+    && state.restCardChoices === prev.restCardChoices && state.pendingRelicPickup === prev.pendingRelicPickup) return;
 
-  if (runSaveTimer) return;
-  runSaveTimer = setTimeout(() => {
-    runSaveTimer = null;
-    const s = useGame.getState();
-    if (!isRunOver(s.phase)) saveRunSnapshot(s);
-  }, ANIM.runSaveThrottleMs);
+  saveRunSnapshot(state);
+  if (!state.hasSavedRun) queueMicrotask(() => {
+    if (!isRunOver(useGame.getState().phase)) useGame.setState({ hasSavedRun: true, savedRunSummary: getSavedRunSummary() });
+  });
 });

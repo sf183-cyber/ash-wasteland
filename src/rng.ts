@@ -65,6 +65,8 @@ export function generateSeed(): number {
  */
 export function seedFromLabel(label: string): number {
   const text = label.trim().toUpperCase();
+  const numeric = /^\d{1,10}$/.test(text) ? Number(text) : -1;
+  if (numeric >= 0 && numeric < 2147483647) return numeric;
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);

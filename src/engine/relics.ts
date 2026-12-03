@@ -21,9 +21,10 @@ import type {
   EnemyInstance, LogEntry, BuffStack,
 } from '../types';
 import type { RNG } from '../rng';
-import { applyBuff, getBuff, hasBuff, removeBuff } from './combat/buffs';
+import { applyBuff, getBuff, hasBuff, removeBuff, gainFocus } from './combat/buffs';
 import { calcPlayerBlock } from './combat/damage';
 import { channelOrb, increaseMaxOrbs } from './combat/orbs';
+import { nextCardUid } from './combat/cardIds';
 import { getCard } from '../data/cards';
 
 // ============================================================
@@ -477,7 +478,7 @@ function applyCombatField(
       log?.push({ text: `${relicName}：+${value} 敏捷`, type: 'buff' });
       break;
     case 'focus':
-      next = { ...next, playerBuffs: applyBuff(next.playerBuffs, 'focus', value) };
+      next = { ...next, playerBuffs: gainFocus(next.playerBuffs, value) };
       log?.push({ text: `${relicName}：+${value} 集中`, type: 'buff' });
       break;
     case 'thorns':
@@ -554,7 +555,7 @@ function addCardToHand(state: CombatState, cardId: string, count: number): Comba
   if (!def) return state;
   const hand = [...state.hand];
   for (let i = 0; i < count; i++) {
-    hand.push({ ...def, uid: `relic_${Date.now()}_${i}_${Math.floor(Math.random() * 1e6)}`, upgraded: false, upgradeCount: 0 });
+    hand.push({ ...def, uid: nextCardUid(), upgraded: false, upgradeCount: 0 });
   }
   return { ...state, hand };
 }
@@ -565,7 +566,7 @@ function addCardToDrawPile(state: CombatState, cardId: string, count: number): C
   if (!def) return state;
   const drawPile = [...state.drawPile];
   for (let i = 0; i < count; i++) {
-    drawPile.push({ ...def, uid: `relic_dp_${Date.now()}_${i}_${Math.floor(Math.random() * 1e6)}`, upgraded: false, upgradeCount: 0 });
+    drawPile.push({ ...def, uid: nextCardUid(), upgraded: false, upgradeCount: 0 });
   }
   return { ...state, drawPile };
 }

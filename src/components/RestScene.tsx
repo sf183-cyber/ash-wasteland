@@ -1,5 +1,7 @@
+import { Card } from './Card';
 import { useGame } from '../store';
 import { useState } from 'react';
+import { FlameIcon, HeartIcon, ArrowUpIcon } from './Icons';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { computeRelicFlags } from '../engine/relics';
 
@@ -19,6 +21,7 @@ export function RestScene() {
   const restDig = useGame(s => s.restDig);
   const restCardChoices = useGame(s => s.restCardChoices);
   const isMobile = useIsMobile();
+  const region = useGame(state => state.map.region);
 
   const [mode, setMode] = useState<'main' | 'upgrade' | 'dream' | 'meditate'>('main');
 
@@ -39,20 +42,13 @@ export function RestScene() {
   // ---- 捕梦网：三选一 ----
   if (mode === 'dream') {
     return (
-      <div className="w-screen h-screen flex flex-col items-center justify-center overflow-auto" style={{ background: 'radial-gradient(ellipse at center, #2a4e2a 0%, #1a2e1a 100%)' }}>
+      <div className="ash-room w-screen h-screen flex flex-col items-center justify-center overflow-auto" data-room="rest" data-region={region}>
         <h2 className={`${isMobile ? 'text-xl' : 'text-3xl'} text-white mb-2`}>捕梦网</h2>
         <p className="text-gray-400 mb-4 text-sm">选择一张牌加入牌组</p>
         <div className={`flex ${isMobile ? 'gap-2' : 'gap-4'}`}>
           {restCardChoices.map((card, i) => (
-            <button
-              key={`${card.id}_${i}`}
-              className={`${isMobile ? 'w-24 h-32' : 'w-32 h-44'} sts-shop-card rounded border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 transition-all`}
-              style={{ borderColor: card.rarity === 'rare' ? '#f1c40f' : card.rarity === 'uncommon' ? '#3498db' : '#dcdcdc' }}
-              onClick={() => restPickDreamCard(i)}
-            >
-              <div className="text-xs font-bold bg-blue-600 px-1.5 rounded self-start">{card.cost}</div>
-              <div className="text-xs font-bold mt-1">{card.name}</div>
-              <div className="text-[9px] text-gray-300 mt-1 flex-1 overflow-hidden">{card.description}</div>
+            <button key={card.id + i} className="ash-pick-card sts-shop-card" onClick={() => restPickDreamCard(i)}>
+              <Card card={card} small={isMobile} />
             </button>
           ))}
         </div>
@@ -71,23 +67,16 @@ export function RestScene() {
   if (mode === 'upgrade' || mode === 'meditate') {
     const isUpgrade = mode === 'upgrade';
     return (
-      <div className="w-screen h-screen flex flex-col items-center justify-center overflow-auto" style={{ background: 'radial-gradient(ellipse at center, #2a4e2a 0%, #1a2e1a 100%)' }}>
+      <div className="ash-room w-screen h-screen flex flex-col items-center justify-center overflow-auto" data-room="rest" data-region={region}>
         <h2 className={`${isMobile ? 'text-xl' : 'text-3xl'} text-white mb-4`}>
           {isUpgrade ? '选择要升级的卡牌' : '选择要移除的卡牌'}
         </h2>
         <div className={`grid ${isMobile ? 'grid-cols-4 gap-2' : 'grid-cols-5 gap-3'} max-w-4xl max-h-[60vh] overflow-y-auto p-4`}>
           {player.deck.map(card => (
-            <button
-              key={card.uid}
-              className={`${isMobile ? 'w-24 h-32' : 'w-32 h-44'} sts-shop-card rounded border-2 bg-gray-900 p-2 flex flex-col text-white hover:scale-105 transition-all`}
-              style={{ borderColor: card.upgraded ? '#27ae60' : '#7f8c8d' }}
-              disabled={isUpgrade && (card.upgraded || card.infiniteUpgrades)}
-              onClick={() => (isUpgrade ? restUpgrade(card.uid) : restMeditate(card.uid))}
-            >
-              <div className="text-xs font-bold">{card.name}{card.upgraded ? '+' : ''}</div>
-              <div className="text-[9px] text-gray-400 mt-1">{card.cost}费 {card.type}</div>
-              <div className="text-[9px] text-gray-300 mt-1 flex-1 overflow-hidden">{card.description}</div>
-              {card.upgraded && <div className="text-[8px] text-green-400">已升级</div>}
+            <button key={card.uid} className="ash-pick-card sts-shop-card"
+              disabled={isUpgrade && card.upgraded && !card.infiniteUpgrades}
+              onClick={() => (isUpgrade ? restUpgrade(card.uid) : restMeditate(card.uid))}>
+              <Card card={card} small={isMobile} upgraded={isUpgrade || card.upgraded} />
             </button>
           ))}
         </div>
@@ -103,18 +92,18 @@ export function RestScene() {
   }
 
   return (
-    <div className="w-screen h-screen flex flex-col items-center justify-center overflow-auto" style={{ background: 'radial-gradient(ellipse at center, #2a4e2a 0%, #1a2e1a 100%)' }}>
-      <div className={`${isMobile ? 'text-5xl' : 'text-8xl'} mb-4`}>🏕️</div>
+    <div className="ash-room w-screen h-screen flex flex-col items-center justify-center overflow-auto" data-room="rest" data-region={region}>
+      <div className="ash-room-symbol" aria-hidden="true"><FlameIcon size={isMobile ? 37 : 58} /></div>
       <h2 className={`${isMobile ? 'text-xl' : 'text-3xl'} text-white mb-2`}>篝火</h2>
-      <p className="text-gray-400 mb-6 text-sm">休整片刻，为接下来的旅程做准备</p>
+      <p className="ash-rest-health">生命 {player.hp}/{player.maxHp}</p>
 
       <div className="flex flex-wrap gap-4 justify-center max-w-5xl px-4">
         {canRest && (
           <button
-            className={`${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-green-500 bg-green-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-green-800/60 transition-all`}
+            className={`ash-rest-action ${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-green-500 bg-green-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-green-800/60 transition-all`}
             onClick={restHeal}
           >
-            <span className={isMobile ? 'text-3xl' : 'text-5xl'}>❤️</span>
+            <HeartIcon size={isMobile ? 27 : 36} color="#ebb897" />
             <div className={`${isMobile ? 'text-sm' : 'text-lg'} font-bold mt-2`}>休息</div>
             <div className="text-xs text-gray-300 mt-1">回复 {healAmount + flags.restHealBonus} HP</div>
           </button>
@@ -122,10 +111,10 @@ export function RestScene() {
 
         {canSmith && (
           <button
-            className={`${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-blue-500 bg-blue-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-blue-800/60 transition-all`}
+            className={`ash-rest-action ${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-blue-500 bg-blue-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-blue-800/60 transition-all`}
             onClick={() => setMode('upgrade')}
           >
-            <span className={isMobile ? 'text-3xl' : 'text-5xl'}>⬆️</span>
+            <ArrowUpIcon size={isMobile ? 27 : 36} color="#e0be93" />
             <div className={`${isMobile ? 'text-sm' : 'text-lg'} font-bold mt-2`}>升级</div>
             <div className="text-xs text-gray-300 mt-1">升级一张卡牌</div>
           </button>
@@ -133,7 +122,7 @@ export function RestScene() {
 
         {canDream && (
           <button
-            className={`${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-purple-500 bg-purple-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-purple-800/60 transition-all`}
+            className={`ash-rest-action ${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-purple-500 bg-purple-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-purple-800/60 transition-all`}
             onClick={() => { restDreamCatcher(); setMode('dream'); }}
           >
             <span className={isMobile ? 'text-3xl' : 'text-5xl'}>🌙</span>
@@ -144,7 +133,7 @@ export function RestScene() {
 
         {canGirya && (
           <button
-            className={`${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-orange-500 bg-orange-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-orange-800/60 transition-all`}
+            className={`ash-rest-action ${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-orange-500 bg-orange-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-orange-800/60 transition-all`}
             onClick={restGirya}
           >
             <span className={isMobile ? 'text-3xl' : 'text-5xl'}>🏋️</span>
@@ -155,7 +144,7 @@ export function RestScene() {
 
         {canMeditate && (
           <button
-            className={`${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-teal-500 bg-teal-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-teal-800/60 transition-all`}
+            className={`ash-rest-action ${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-teal-500 bg-teal-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-teal-800/60 transition-all`}
             onClick={() => setMode('meditate')}
           >
             <span className={isMobile ? 'text-3xl' : 'text-5xl'}>🧘</span>
@@ -166,7 +155,7 @@ export function RestScene() {
 
         {canDig && (
           <button
-            className={`${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-yellow-500 bg-yellow-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-yellow-800/60 transition-all`}
+            className={`ash-rest-action ${isMobile ? 'sts-rest-btn w-32 h-32' : 'w-44 h-44'} rounded-lg border-4 border-yellow-500 bg-yellow-900/40 flex flex-col items-center justify-center text-white p-3 hover:bg-yellow-800/60 transition-all`}
             onClick={restDig}
           >
             <span className={isMobile ? 'text-3xl' : 'text-5xl'}>⛏️</span>

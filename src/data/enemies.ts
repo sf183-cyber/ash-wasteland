@@ -1,5 +1,6 @@
 import type { EnemyDef } from '../types';
 import { ACT2_ENEMIES, ACT3_ENEMIES } from './enemies_acts';
+import { ORIGINAL_ACT_ONE_ENEMIES } from './actOne';
 
 // ============================================================
 // 杀戮尖塔敌人 — 1:1 对齐原版
@@ -22,14 +23,14 @@ const ACT1_ENEMIES: EnemyDef[] = [
     color: '#7a5a8a',
     aiType: 'pattern',
     firstMove: 'incantation',
-    movePattern: ['incantation', 'dark_strike', 'dark_strike', 'dark_strike', 'dark_strike', 'dark_strike'],
+    movePattern: ['dark_strike'],
     moves: [
       {
         id: 'incantation',
         name: '吟唱',
         intent: {
           type: 'buff',
-          strength: 3,
+          ritual: 3,
           description: '获得 3 层仪式（每回合结束获得 3 点力量）。',
         },
         asc: { normal: { strength: 4 }, hard: { strength: 5 } },
@@ -268,7 +269,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
       {
         id: 'escape',
         name: '逃跑',
-        intent: { type: 'unknown', description: '带着窃取的金币逃离战斗。' },
+        intent: { type: 'escape', description: '带着窃取的金币逃离战斗。' },
         asc: {},
         custom: 'thief_escape',
       },
@@ -927,7 +928,7 @@ const ACT1_ENEMIES: EnemyDef[] = [
 ];
 
 // 三幕敌人合并；导入顺序即数据顺序，id 需全局唯一
-export const ENEMIES: EnemyDef[] = [...ACT1_ENEMIES, ...ACT2_ENEMIES, ...ACT3_ENEMIES];
+export const ENEMIES: EnemyDef[] = [...ACT1_ENEMIES, ...ACT2_ENEMIES, ...ACT3_ENEMIES, ...ORIGINAL_ACT_ONE_ENEMIES];
 
 const ENEMY_MAP = new Map<string, EnemyDef>(ENEMIES.map(e => [e.id, e]));
 

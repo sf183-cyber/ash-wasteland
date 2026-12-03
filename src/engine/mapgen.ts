@@ -16,8 +16,9 @@
 //         floor = 16 - y
 // ============================================================
 
-import type { GameMap, MapNode, NodeType } from '../types';
+import type { ActOneRegion, GameMap, MapNode, NodeType } from '../types';
 import { RNG } from '../rng';
+import { ACT_ONE_REGIONS } from '../data/actOne';
 
 const COLS = 7;
 const BOSS_ROW = 0;
@@ -43,11 +44,11 @@ export function rowToFloor(row: number): number {
 const TYPE_ORDER: NodeType[] = ['monster', 'elite', 'shop', 'rest', 'event'];
 const TYPE_WEIGHTS: number[] = [0.53, 0.08, 0.05, 0.12, 0.22];
 
-function pickNodeType(rng: RNG, eliteMult = 1): NodeType {
-  const total = TYPE_WEIGHTS.reduce((s, w, i) => s + (i === 1 ? w * eliteMult : w), 0);
+function pickNodeType(rng: RNG, eliteMult = 1, weights = TYPE_WEIGHTS): NodeType {
+  const total = weights.reduce((s, w, i) => s + (i === 1 ? w * eliteMult : w), 0);
   let r = rng.next() * total;
   for (let i = 0; i < TYPE_ORDER.length; i++) {
-    r -= i === 1 ? TYPE_WEIGHTS[i] * eliteMult : TYPE_WEIGHTS[i];
+    r -= i === 1 ? weights[i] * eliteMult : weights[i];
     if (r <= 0) return TYPE_ORDER[i];
   }
   return TYPE_ORDER[TYPE_ORDER.length - 1];
@@ -65,11 +66,14 @@ function fixedTypeForRow(row: number): NodeType | null {
 export interface MapGenOptions {
   /** 精英节点概率倍率（A1+ = 1.6，勇气投石索再 ×2） */
   eliteChanceMultiplier?: number;
+  region?: ActOneRegion;
 }
 
 export function generateMap(seed: number, act: number, opts: MapGenOptions = {}): GameMap {
   const eliteMult = opts.eliteChanceMultiplier ?? 1;
-  const rng = new RNG(seed + act * 10000);
+  const region = act === 1 ? opts.region : undefined;
+  const rules = region ? ACT_ONE_REGIONS[region] : undefined;
+  const rng = new RNG(seed + act * 10000 + (region === 'saltworks' ? 48017 : 0));
 
   const nodeMap = new Map<string, MapNode>();
   const nodeId = (row: number, col: number) => `r${row}c${col}`;
@@ -87,7 +91,8 @@ export function generateMap(seed: number, act: number, opts: MapGenOptions = {})
     const id = nodeId(row, col);
     let n = nodeMap.get(id);
     if (!n) {
-      const type = fixedTypeForRow(row) ?? pickNodeType(rng, eliteMult);
+      let type = fixedTypeForRow(row) ?? pickNodeType(rng, eliteMult, rules?.roomWeights);
+      if (rules && rowToFloor(row) < 6 && (type === 'elite' || type === 'rest')) type = type === 'elite' ? 'monster' : 'event';
       n = { id, x: col, y: row, type, edges: [], visited: false, current: false };
       nodeMap.set(id, n);
       rowCols.set(row, [...colsOf(row), col]);
@@ -184,12 +189,17 @@ export function generateMap(seed: number, act: number, opts: MapGenOptions = {})
     if (a.y !== b.y) return a.y - b.y;
     return a.x - b.x;
   });
+  if (rules && !allNodes.some(node => node.type === 'elite')) {
+    const candidate = allNodes.find(node => node.y === 8);
+    if (candidate) candidate.type = 'elite';
+  }
 
   return {
     nodes: allNodes,
     act,
     currentNodeId: null, // 玩家未在任何节点上
-    bossId: null, // Boss 由 store 按幕决定
+    bossId: rules?.boss ?? null,
+    ...(region ? { region } : {}),
   };
 }
 
@@ -205,7 +215,7 @@ export interface MapTravelOptions {
 export function getAvailableNodes(map: GameMap, opts: MapTravelOptions = {}): MapNode[] {
   // 飞翼之靴：无视连线。Boss 仍不可跳过，否则可以直接通关。
   if (opts.anyNode) {
-    return map.nodes.filter(n => !n.visited && n.type !== 'boss');
+    return map.nodes.filter(n => canVisitNode(map, n.id, opts));
   }
   if (map.currentNodeId === null) {
     // 未开始：返回起始行所有节点
@@ -230,7 +240,7 @@ export function canVisitNode(map: GameMap, nodeId: string, opts: MapTravelOption
   if (!node || node.visited) return false;
 
   // 飞翼之靴：无视连线（Boss 除外）
-  if (opts.anyNode) return node.type !== 'boss';
+  if (opts.anyNode && node.type !== 'boss') return true;
 
   // 未开始：只允许访问起始行
   if (map.currentNodeId === null) {

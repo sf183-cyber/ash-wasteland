@@ -11,44 +11,13 @@ import { ENEMIES } from '../data/enemies';
 import { POTIONS } from '../data/potions';
 import { CHARACTERS } from '../data/characters';
 import { MAX_ASCENSION } from '../engine/ascension';
-import type { CardDef, CharacterId } from '../types';
+import { Card } from './Card';
+import { CARD_RARITIES, CARD_TYPES } from '../data/cardArt';
 
-const TYPE_LABELS: Record<string, string> = {
-  attack: '攻击',
-  skill: '技能',
-  power: '能力',
-  status: '状态',
-  curse: '诅咒',
+const CHAR_LABELS = {
+  ironclad: '铁甲战士', silent: '静默猎手', defect: '缺陷机器人', watcher: '观者',
+  colorless: '无色', status: '状态', curse: '诅咒', special: '特殊',
 };
-
-const RARITY_LABELS: Record<string, string> = {
-  basic: '基础',
-  common: '普通',
-  uncommon: '罕见',
-  rare: '稀有',
-  special: '特殊',
-};
-
-const RARITY_COLORS: Record<string, string> = {
-  basic: '#8a8580',
-  common: '#a0a8b0',
-  uncommon: '#4a9dd4',
-  rare: '#d4c04a',
-  special: '#9a6ad4',
-};
-
-const CHAR_LABELS: Record<string, string> = {
-  ironclad: '铁甲战士',
-  silent: '静默猎手',
-  defect: '缺陷机器人',
-  watcher: '观者',
-  colorless: '无色',
-  status: '状态',
-  curse: '诅咒',
-  special: '特殊',
-};
-
-type CharFilter = CharacterId | 'colorless' | 'all';
 
 export function CompendiumScene({ onClose }: { onClose: () => void }) {
   const isMobile = useIsMobile();
@@ -57,10 +26,10 @@ export function CompendiumScene({ onClose }: { onClose: () => void }) {
   useKeyboardShortcuts(true, { onEscape: onClose, captureEscape: true });
 
   return (
-    <div className="fixed inset-0 z-50 overflow-auto" style={{ background: 'linear-gradient(180deg, #12100d 0%, #1a1512 60%, #0d0b09 100%)' }}>
+    <div className="ash-compendium fixed inset-0 z-50 overflow-auto" style={{ background: 'linear-gradient(180deg, #12100d 0%, #1a1512 60%, #0d0b09 100%)' }}>
       <div className="sticky top-0 z-10 bg-black/70 backdrop-blur border-b border-iron/40">
-        <div className={`mx-auto ${isMobile ? 'px-2' : 'px-4'} py-2 flex items-center gap-3`} style={{ maxWidth: 1100 }}>
-          <h2 className="text-lg font-bold text-gold" style={{ fontFamily: 'var(--font-serif)' }}>资料</h2>
+        <div className={`mx-auto ${isMobile ? 'px-2' : 'px-4'} py-2 flex items-center gap-3`} style={{ maxWidth: 1280 }}>
+          <h2 className="text-lg font-bold text-gold" style={{ fontFamily: 'var(--font-serif)' }}>荒原档案</h2>
           <button
             className={`sts-compendium-tab-stats px-3 py-1 rounded text-xs transition-colors ${tab === 'stats' ? 'bg-ember/25 text-ember border border-ember/50' : 'text-parchment-dark hover:text-parchment border border-transparent'}`}
             onClick={() => setTab('stats')}
@@ -83,7 +52,7 @@ export function CompendiumScene({ onClose }: { onClose: () => void }) {
         </div>
       </div>
 
-      <div className={`mx-auto ${isMobile ? 'px-2 py-3' : 'px-4 py-5'}`} style={{ maxWidth: 1100 }}>
+      <div className={`mx-auto ${isMobile ? 'px-2 py-3' : 'px-4 py-5'}`} style={{ maxWidth: 1280 }}>
         {tab === 'stats' ? <StatsPanel /> : <CardCompendium isMobile={isMobile} />}
       </div>
     </div>
@@ -185,139 +154,107 @@ function StatsPanel() {
   );
 }
 
+const PAGE_SIZE = 36;
+
 function CardCompendium({ isMobile }: { isMobile: boolean }) {
-  const [char, setChar] = useState<CharFilter>('all');
-  const [type, setType] = useState<string>('all');
-  const [rarity, setRarity] = useState<string>('all');
+  const [character, setCharacter] = useState('all');
+  const [type, setType] = useState('all');
+  const [rarity, setRarity] = useState('all');
   const [query, setQuery] = useState('');
-  const [showUpgraded, setShowUpgraded] = useState(true);
+  const [selectedId, setSelectedId] = useState('');
+  const [page, setPage] = useState(0);
+  const [upgraded, setUpgraded] = useState(false);
 
   const cards = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return ALL_CARDS.filter(c => {
-      if (char !== 'all' && c.character !== char) return false;
-      if (type !== 'all' && c.type !== type) return false;
-      if (rarity !== 'all' && c.rarity !== rarity) return false;
-      if (q && !c.name.toLowerCase().includes(q) && !c.id.includes(q)) return false;
-      return true;
-    }).sort((a, b) => {
-      if (a.character !== b.character) return String(a.character).localeCompare(String(b.character));
-      if (a.type !== b.type) return a.type.localeCompare(b.type);
-      return a.cost - b.cost || a.name.localeCompare(b.name, 'zh');
-    });
-  }, [char, type, rarity, query]);
-
-  const chip = (active: boolean) =>
-    `px-2 py-0.5 rounded text-[11px] border transition-colors ${
-      active
-        ? 'border-ember/60 bg-ember/20 text-ember'
-        : 'border-iron/50 text-parchment-dark hover:text-parchment'
-    }`;
-
-  return (
-    <div>
-      <div className="flex flex-wrap items-center gap-2 mb-3">
-        <select
-          className="sts-filter-char bg-black/40 border border-iron/60 rounded px-2 py-1 text-xs text-parchment"
-          value={char}
-          onChange={e => setChar(e.target.value as CharFilter)}
-        >
-          <option value="all">全部角色</option>
-          <option value="ironclad">铁甲战士</option>
-          <option value="silent">静默猎手</option>
-          <option value="defect">缺陷机器人</option>
-          <option value="watcher">观者</option>
-          <option value="colorless">无色</option>
-          <option value="status">状态</option>
-          <option value="curse">诅咒</option>
-        </select>
-
-        <div className="flex gap-1">
-          <button className={`sts-filter-type-all ${chip(type === 'all')}`} onClick={() => setType('all')}>全类型</button>
-          {Object.entries(TYPE_LABELS).map(([k, v]) => (
-            <button key={k} className={`sts-filter-type-${k} ${chip(type === k)}`} onClick={() => setType(k)}>{v}</button>
-          ))}
-        </div>
-
-        <div className="flex gap-1">
-          <button className={`sts-filter-rarity-all ${chip(rarity === 'all')}`} onClick={() => setRarity('all')}>全稀有度</button>
-          {Object.entries(RARITY_LABELS).map(([k, v]) => (
-            <button key={k} className={`sts-filter-rarity-${k} ${chip(rarity === k)}`} onClick={() => setRarity(k)}>{v}</button>
-          ))}
-        </div>
-
-        <input
-          className="bg-black/40 border border-iron/60 rounded px-2 py-1 text-xs text-parchment w-36"
-          placeholder="搜索卡名"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-        />
-        <button className={`sts-filter-upgraded ${chip(showUpgraded)}`} onClick={() => setShowUpgraded(v => !v)}>
-          {showUpgraded ? '显示升级效果' : '仅基础效果'}
-        </button>
-        <span className="text-[11px] text-iron ml-auto">共 {cards.length} 张</span>
-      </div>
-
-      <div
-        className="grid gap-2"
-        style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${isMobile ? 132 : 176}px, 1fr))` }}
-      >
-        {cards.map(c => (
-          <CardTile key={c.id} card={c} showUpgraded={showUpgraded} />
-        ))}
-      </div>
-      {cards.length === 0 && (
-        <div className="text-xs text-parchment-dark py-8 text-center">没有符合条件的卡牌。</div>
-      )}
-    </div>
-  );
-}
-
-function CardTile({ card, showUpgraded }: { card: CardDef; showUpgraded: boolean }) {
-  const color = RARITY_COLORS[card.rarity] ?? '#a0a8b0';
-  const upCost = card.costOverrideOnUpgrade;
-  const upDesc = card.upgradedDescription;
-  const upKeywords = card.upgradedKeywords;
-  const hasUpgrade = upDesc !== undefined || upCost !== undefined || card.upgradedEffects
-    || upKeywords !== undefined || card.infiniteUpgrades;
-
-  const kw = [
-    ...(card.keywords ? Object.keys(card.keywords) : []),
-    ...(upKeywords ? Object.keys(upKeywords).filter(k => !(card.keywords as Record<string, unknown> | undefined)?.[k]) : []),
-  ];
+    const search = query.trim().toLowerCase();
+    return ALL_CARDS.filter(card => (
+      (character === 'all' || card.character === character)
+      && (type === 'all' || card.type === type)
+      && (rarity === 'all' || card.rarity === rarity)
+      && (!search || [card.name, card.id, card.description, card.upgradedDescription].some(value => value?.toLowerCase().includes(search)))
+    ));
+  }, [character, type, rarity, query]);
+  const visible = cards.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const selected = visible.find(card => card.id === selectedId) ?? visible[0];
+  const pageCount = Math.max(1, Math.ceil(cards.length / PAGE_SIZE));
+  const canUpgrade = !!(selected?.upgradedEffects || selected?.upgradedDescription || selected?.costOverrideOnUpgrade !== undefined || selected?.upgradedKeywords);
+  const filter = (setter: (value: string) => void, value: string) => {
+    setter(value);
+    setPage(0);
+    setSelectedId('');
+  };
+  const selectPage = (index: number) => {
+    setPage(index);
+    setSelectedId('');
+  };
 
   return (
-    <div className="rounded-md border bg-black/30 p-2 flex flex-col" style={{ borderColor: color }}>
-      <div className="flex items-center justify-between mb-1">
-        <span className="text-[11px] font-bold px-1.5 rounded bg-blue-700/70 text-white">
-          {card.cost === -1 ? 'X' : card.cost}
-          {showUpgraded && upCost !== undefined && (
-            <span className="text-yellow-300"> → {upCost === -1 ? 'X' : upCost}</span>
-          )}
-        </span>
-        <span className="text-[9px]" style={{ color }}>{RARITY_LABELS[card.rarity] ?? card.rarity}</span>
+    <section className="ash-catalog" aria-label="卡牌图鉴">
+      <div className="ash-catalog-toolbar">
+        <label className="ash-catalog-search">
+          <span>搜索</span>
+          <input placeholder="卡名、编号或效果" value={query} onChange={e => filter(setQuery, e.target.value)} />
+        </label>
+        <label className="ash-catalog-filter">
+          <span>角色</span>
+          <select className="sts-filter-char" value={character} onChange={e => filter(setCharacter, e.target.value)}>
+            <option value="all">全部角色</option>
+            {Object.entries(CHAR_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        <label className="ash-catalog-filter">
+          <span>类型</span>
+          <select className="ash-catalog-type" value={type} onChange={e => filter(setType, e.target.value)}>
+            <option value="all">全类型</option>
+            {Object.entries(CARD_TYPES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        <label className="ash-catalog-filter">
+          <span>稀有度</span>
+          <select className="ash-catalog-rarity" value={rarity} onChange={e => filter(setRarity, e.target.value)}>
+            <option value="all">全稀有度</option>
+            {Object.entries(CARD_RARITIES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        <output aria-live="polite" className="ash-catalog-count">共 {cards.length} 张</output>
       </div>
-      <div className="text-xs font-bold text-parchment mb-0.5">{card.name}</div>
-      <div className="text-[9px] text-parchment-dark mb-1">
-        {TYPE_LABELS[card.type] ?? card.type} · {CHAR_LABELS[card.character] ?? card.character}
-      </div>
-      <div className="text-[10px] text-parchment-dark leading-snug flex-1 whitespace-pre-wrap">
-        {card.description}
-      </div>
-      {showUpgraded && hasUpgrade && upDesc && (
-        <div className="text-[10px] text-yellow-300/90 leading-snug mt-1 pt-1 border-t border-iron/40 whitespace-pre-wrap">
-          {card.name}+：{upDesc}
+
+      {selected ? (
+        <div className="ash-catalog-body">
+          <div className="ash-catalog-list">
+            <div className="ash-catalog-grid">
+              {visible.map(card => (
+                <button key={card.id} className="ash-pick-card ash-catalog-entry" aria-pressed={selected.id === card.id} onClick={() => {
+                  setSelectedId(card.id);
+                  setUpgraded(false);
+                }}>
+                  <Card card={card} small={isMobile} selected={selected.id === card.id} />
+                </button>
+              ))}
+            </div>
+            {pageCount > 1 && (
+              <nav className="ash-catalog-pages" aria-label="卡牌分页">
+                <button className="ash-ui-button" disabled={page === 0} onClick={() => selectPage(page - 1)}>上一页</button>
+                <span>{page + 1} / {pageCount}</span>
+                <button className="ash-ui-button" disabled={page + 1 >= pageCount} onClick={() => selectPage(page + 1)}>下一页</button>
+              </nav>
+            )}
+          </div>
+          <aside className="ash-catalog-detail" aria-label="选中卡牌详情">
+            <div className="ash-catalog-detail-inner">
+              <Card card={selected} detail upgraded={upgraded && canUpgrade} />
+              <p className="ash-catalog-detail-source">{CHAR_LABELS[selected.character]} · {CARD_TYPES[selected.type]} · {CARD_RARITIES[selected.rarity]}</p>
+              {canUpgrade && (
+                <div className="ash-catalog-upgrade" role="group" aria-label="查看卡牌版本">
+                  <button className="ash-ui-button" aria-pressed={!upgraded} onClick={() => setUpgraded(false)}>基础</button>
+                  <button className="ash-ui-button sts-filter-upgraded" aria-pressed={upgraded} onClick={() => setUpgraded(true)}>升级</button>
+                </div>
+              )}
+              {upgraded && canUpgrade && <p className="ash-catalog-detail-copy">基础效果 · {selected.description}</p>}
+            </div>
+          </aside>
         </div>
-      )}
-      {showUpgraded && hasUpgrade && !upDesc && (
-        <div className="text-[10px] text-yellow-300/90 leading-snug mt-1 pt-1 border-t border-iron/40">
-          {card.name}+：{upCost !== undefined ? `费用 ${upCost === -1 ? 'X' : upCost}` : '数值提升'}
-          {card.infiniteUpgrades ? '（可无限升级）' : ''}
-        </div>
-      )}
-      {kw.length > 0 && (
-        <div className="text-[9px] text-iron mt-1">{kw.join(' · ')}</div>
-      )}
-    </div>
+      ) : <p className="ash-catalog-empty">没有符合条件的卡牌。</p>}
+    </section>
   );
 }

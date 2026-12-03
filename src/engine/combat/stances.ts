@@ -1,5 +1,5 @@
 import type { CombatState, StanceId } from '../../types';
-import { applyBuff } from './buffs';
+import { gainFocus } from './buffs';
 
 // ============================================================
 // 姿态系统（Watcher 专属）
@@ -46,7 +46,7 @@ export function enterStance(state: CombatState, newStance: StanceId): CombatStat
       break;
     case 'divinity':
       newState.energy += 3;
-      newState.playerBuffs = applyBuff(newState.playerBuffs, 'focus', 3);
+      newState.playerBuffs = gainFocus(newState.playerBuffs, 3);
       log.push('进入神格姿态：+3 能量、+3 集中、三倍伤害');
       break;
     case 'none':
